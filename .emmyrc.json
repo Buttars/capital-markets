@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/EmmyLuaLs/emmylua-analyzer-rust/refs/heads/main/crates/emmylua_code_analysis/resources/schema.json",
+  "runtime": {
+    "version": "Lua5.2",
+    "requirePattern": ["?.lua"]
+  },
+  "workspace": {
+    "library": [".factorio-types/factorio/library"],
+    "ignoreDir": [".factorio-types", ".devenv", ".direnv", "result", "docs", "nix"]
+  },
+  "diagnostics": {
+    "globals": ["__DebugAdapter", "__Profiler"],
+    "disable": ["unnecessary-if"]
+  }
+}

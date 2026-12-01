@@ -24,8 +24,8 @@ jobs:
           primary-key: nix-lint-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-lint-${{ runner.os }}-
           gc-max-store-size-linux: 2G
-      - name: Format and Lua syntax
-        run: nix build -L .#checks.x86_64-linux.treefmt .#checks.x86_64-linux.lua-syntax
+      - name: Format, Lua syntax and types
+        run: nix build -L .#checks.x86_64-linux.treefmt .#checks.x86_64-linux.lua-syntax .#checks.x86_64-linux.lua-types
 
   headless:
     runs-on: ubuntu-latest
