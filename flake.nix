@@ -93,8 +93,8 @@
                 fi
                 printf '[path]\nread-data=%s\nwrite-data=%s\n' "${factorio}/share/factorio/data" "$dir" > "$dir/config.ini"
                 run() { factorio --config "$dir/config.ini" --mod-directory "$dir/mods" "$@"; }
-                run --create "$dir/smoke.zip"
-                run --benchmark "$dir/smoke.zip" --benchmark-ticks 600 --disable-audio
+                run --check-unused-prototype-data --create "$dir/smoke.zip"
+                run --benchmark "$dir/smoke.zip" --benchmark-ticks 600
                 echo "Logs: $dir/factorio-current.log"
               '';
             };
