@@ -1,0 +1,9 @@
+{
+  "name": "capital-markets",
+  "version": "0.1.0",
+  "title": "Capital & Markets",
+  "author": "Landon Buttars",
+  "factorio_version": "2.0",
+  "description": "Replaces research with an economy: sell goods for credits and buy knowledge and recipes.",
+  "dependencies": ["base >= 2.0", "? space-age"]
+}
