@@ -55,7 +55,7 @@ fi
 
 {
 	echo '{"mods": [{"name": "base", "enabled": true}'
-	for name in space-age quality elevated-rails; do
+	for name in space-age quality elevated-rails recycler; do
 		echo ", {\"name\": \"$name\", \"enabled\": $space_age}"
 	done
 	for name in "${enabled[@]}"; do
