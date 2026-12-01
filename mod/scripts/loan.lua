@@ -1,92 +1,118 @@
-local credits = require("scripts.credits")
+-- The starter loan has no schedule: interest compounds on whatever is owed until it is repaid in
+-- full, and the team chooses how to repay, by paying directly and/or by sending a share of every
+-- sale to the loan.
 local wallet = require("scripts.wallet")
 
 local loan = {}
 
+local SECONDS_PER_HOUR = 3600
+
+---@class cm.Loan
+---@field principal integer
+---@field balance number
+
 local function setting(name)
-  return settings.global[name].value
+  return settings.global[name].value --[[@as number]]
 end
 
-function loan.starter_terms()
-  local principal = setting("cm-starter-loan")
-  local total = principal + math.floor(principal * setting("cm-starter-loan-interest") / 100)
-  local count = setting("cm-starter-loan-installments")
-  return {
-    principal = principal,
-    total = total,
-    count = count,
-    installment = math.ceil(total / count),
-    interval_minutes = setting("cm-starter-loan-interval"),
-  }
+---@return integer
+function loan.starter_amount()
+  return setting("cm-starter-loan") --[[@as integer]]
 end
 
+function loan.hourly_rate()
+  return setting("cm-loan-interest")
+end
+
+---@return cm.Loan?
+function loan.active(w)
+  local _, l = next(w.loans)
+  if l then
+    -- Phase 1 saves stored what was owed as `remaining`.
+    l.balance = l.balance or l.remaining
+  end
+  return l
+end
+
+---@return integer
+function loan.owed(w)
+  local l = loan.active(w)
+  return l and math.ceil(l.balance) or 0
+end
+
+---@return integer?
 function loan.take_starter(w)
   if w.starter_loan_taken then
     return nil
   end
-  local terms = loan.starter_terms()
-  local interval = terms.interval_minutes * 60 * 60
+  local principal = loan.starter_amount()
   local id = storage.cm.next_id.loan
   storage.cm.next_id.loan = id + 1
-  w.loans[id] = {
-    principal = terms.principal,
-    remaining = terms.total,
-    installment = terms.installment,
-    interval = interval,
-    next_due_tick = game.tick + interval,
-    overdue = 0,
-    missed = 0,
-  }
+  w.loans[id] = { principal = principal, balance = principal }
   w.starter_loan_taken = true
-  wallet.credit(w, terms.principal)
-  return terms.principal
+  w.autopay = w.autopay or 0
+  wallet.credit(w, principal)
+  return principal
 end
 
-local function close_if_repaid(w, id, l)
-  if l.remaining <= 0 then
-    w.loans[id] = nil
-    wallet.force(w).print({ "cm.loan-repaid" })
-  end
-end
-
-function loan.process_due()
-  for _, w in pairs(storage.cm.wallets) do
-    for id, l in pairs(w.loans) do
-      if game.tick >= l.next_due_tick then
-        local installment = math.min(l.installment, l.remaining - l.overdue)
-        if installment > 0 or l.overdue > 0 then
-          local due = installment + l.overdue
-          if wallet.debit(w, due) then
-            l.remaining = l.remaining - due
-            l.overdue = 0
-          elseif installment > 0 then
-            l.overdue = l.overdue + installment
-            l.missed = l.missed + 1
-            wallet
-              .force(w)
-              .print({ "cm.loan-missed", credits.text(installment), setting("cm-garnish-rate") })
-          end
-        end
-        l.next_due_tick = l.next_due_tick + l.interval
-        close_if_repaid(w, id, l)
+local function close_if_repaid(w)
+  for id, l in pairs(w.loans) do
+    if (l.balance or l.remaining) < 0.5 then
+      w.loans[id] = nil
+      local force = wallet.force(w)
+      if force then
+        force.print({ "cm.loan-repaid" })
       end
     end
   end
 end
 
--- Takes the garnished share of sale proceeds toward overdue installments; returns what is left.
-function loan.garnish(w, amount)
-  local rate = setting("cm-garnish-rate")
-  for id, l in pairs(w.loans) do
-    if l.overdue > 0 and amount > 0 then
-      local take = math.min(l.overdue, math.floor(amount * rate / 100))
-      l.overdue = l.overdue - take
-      l.remaining = l.remaining - take
-      amount = amount - take
-      close_if_repaid(w, id, l)
+-- Called once a second; compounds so that a full hour applies exactly the hourly rate.
+function loan.accrue()
+  local factor = (1 + loan.hourly_rate() / 100) ^ (1 / SECONDS_PER_HOUR)
+  for _, w in pairs(storage.cm.wallets) do
+    local l = loan.active(w)
+    if l then
+      l.balance = l.balance * factor
     end
   end
-  return amount
+end
+
+-- Pays up to `amount` from the balance; returns what was actually paid.
+---@param amount number
+---@return integer
+function loan.repay(w, amount)
+  local l = loan.active(w)
+  if not l then
+    return 0
+  end
+  local paid = math.max(0, math.min(math.floor(amount), math.ceil(l.balance), w.balance))
+  if paid > 0 then
+    w.balance = w.balance - paid
+    l.balance = l.balance - paid
+    close_if_repaid(w)
+  end
+  return paid
+end
+
+-- Sends the team's chosen share of sale proceeds to the loan; returns what is left to credit.
+---@param amount number
+---@return number
+function loan.autopay(w, amount)
+  local l = loan.active(w)
+  local share = w.autopay or 0
+  if not l or share <= 0 or amount <= 0 then
+    return amount
+  end
+  local take = math.min(math.ceil(l.balance), math.floor(amount * share / 100))
+  l.balance = l.balance - take
+  close_if_repaid(w)
+  return amount - take
+end
+
+---@param percent number?
+function loan.set_autopay(w, percent)
+  w.autopay = math.max(0, math.min(100, math.floor(percent or 0)))
 end
 
 return loan

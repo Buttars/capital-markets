@@ -1,4 +1,5 @@
-local catalog = require("shared.catalog")
+local catalog = require("scripts.catalog")
+local market = require("scripts.market")
 local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 local loan = require("scripts.loan")
@@ -9,9 +10,15 @@ local NAME = "cm-starter-post"
 local REFUSAL_COOLDOWN = 5 * 60
 local SALE_COLOR = { 0.6, 1, 0.6 }
 
--- The fee is rounded per unit so the price shown on the post panel is exactly what is paid.
-function starter_post.net_price(price, fee)
-  return price - math.floor(price * fee / 100)
+-- The wallet's starter post entity, if it still exists.
+---@param wallet_id string
+---@return LuaEntity?
+function starter_post.find(wallet_id)
+  for _, terminal in pairs(storage.cm.terminals) do
+    if terminal.kind == NAME and terminal.wallet_id == wallet_id and terminal.entity.valid then
+      return terminal.entity
+    end
+  end
 end
 
 local function is_post(entity)
@@ -26,7 +33,10 @@ function starter_post.ensure(force)
     end
   end
 
-  local surface = game.surfaces.nauvis
+  local surface = game.get_surface("nauvis")
+  if not surface then
+    return
+  end
   local spawn = force.get_spawn_position(surface)
   surface.request_to_generate_chunks(spawn, 2)
   surface.force_generate_chunk_requests()
@@ -36,6 +46,9 @@ function starter_post.ensure(force)
   end
 
   local entity = surface.create_entity({ name = NAME, position = position, force = force })
+  if not entity then
+    return
+  end
   entity.destructible = false
   storage.cm.terminals[entity.unit_number] = {
     kind = NAME,
@@ -63,40 +76,43 @@ local function refuse(terminal, item, required)
   terminal.refused[item] = game.tick
 
   local icon = "[item=" .. item .. "]"
-  local message = required
-      and { "cm.requires-knowledge", icon, { "technology-name." .. required.tech } }
+  local message = required and { "cm.requires-knowledge", icon, required.name }
     or { "cm.no-buyer", icon }
   show_text(terminal, message)
 end
 
-local function process(terminal, fee)
+local function process(terminal, buys)
   local w = storage.cm.wallets[terminal.wallet_id]
   local inventory = terminal.entity.get_inventory(defines.inventory.chest)
+  ---@type number
   local earned = 0
 
   for _, stack in pairs(inventory.get_contents()) do
-    local price = catalog.prices[stack.name]
-    local required = catalog.sale_knowledge[stack.name]
+    local price = buys[stack.name] and market.post_sell_price(stack.name)
+    local required = catalog.sale_knowledge(stack.name)
     if price and not (required and not wallet.owns(w, required)) then
-      earned = earned + inventory.remove(stack) * starter_post.net_price(price, fee)
+      earned = earned + market.sell(stack.name, inventory.remove(stack), true)
     else
       refuse(terminal, stack.name, required)
     end
   end
 
   if earned > 0 then
-    local received = loan.garnish(w, earned)
+    local received = loan.autopay(w, earned)
     wallet.credit(w, received)
     show_text(terminal, { "cm.sold", credits.text(received) }, SALE_COLOR)
   end
 end
 
 function starter_post.process_all()
-  local fee = settings.global["cm-starter-fee"].value
+  local buys = {}
+  for _, item in pairs(catalog.sellables()) do
+    buys[item] = true
+  end
   for unit_number, terminal in pairs(storage.cm.terminals) do
     if terminal.kind == NAME then
       if terminal.entity.valid then
-        process(terminal, fee)
+        process(terminal, buys)
       else
         storage.cm.terminals[unit_number] = nil
       end

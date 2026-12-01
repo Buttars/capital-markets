@@ -15,7 +15,8 @@ function wallet.get(force)
     w = {
       force = force.name,
       balance = settings.global["cm-starting-balance"].value,
-      owned = { knowledge = {}, recipes = {} },
+      owned = { knowledge = {}, recipes = {}, upgrades = {} },
+      levels = {},
       loans = {},
       starter_loan_taken = false,
     }
@@ -40,8 +41,10 @@ function wallet.debit(w, amount)
   return true
 end
 
+-- Infinite upgrades are never owned; they can always be bought again.
 function wallet.owns(w, entry)
-  return w.owned[entry.kind][entry.id] == true
+  local owned = w.owned[entry.kind]
+  return owned ~= nil and owned[entry.id] == true
 end
 
 return wallet

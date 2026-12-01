@@ -1,0 +1,8 @@
+{
+  "name": "cm-smoke",
+  "version": "0.1.0",
+  "title": "Capital & Markets smoke test",
+  "author": "Landon Buttars",
+  "factorio_version": "2.1",
+  "dependencies": ["capital-markets"]
+}
