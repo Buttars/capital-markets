@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-lint-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-lint-${{ runner.os }}-
+          gc-max-store-size-linux: 2G
+      - name: Format and Lua syntax
+        run: nix build -L .#checks.x86_64-linux.treefmt .#checks.x86_64-linux.lua-syntax
+
+  headless:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - name: space-age
+            args: ""
+          - name: base
+            args: --no-space-age
+    name: headless (${{ matrix.variant.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      # Caches the Nix store, including the Factorio headless download.
+      - uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-headless-${{ matrix.variant.name }}-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-headless-${{ matrix.variant.name }}-${{ runner.os }}-
+          gc-max-store-size-linux: 3G
+      - name: Run headless Factorio
+        run: nix develop .#ci --command cm-headless ${{ matrix.variant.args }} --log-dir logs "$PWD"
+      - name: Upload Factorio log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: factorio-log-${{ matrix.variant.name }}
+          path: logs/
