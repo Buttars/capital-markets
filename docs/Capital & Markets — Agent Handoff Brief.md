@@ -25,6 +25,7 @@ The user is a software engineer who hasn't written Lua in a while and has never 
 - **Prefers options to fixed decisions when unsure.** Many design choices became playtest toggles; when a new design question has no clear answer, propose a setting rather than picking silently.
 - **Ambitious scope, phased delivery.** Everything through Space Age is in scope, but each phase must be playable and tested before the next.
 - **Values realism.** Specialization should emerge from economic forces (scale, value-add, logistics), not from rules or restrictions.
+- **Interactions live on entities and items.** Prefer panels attached to an entity's own window, flying text and item-based mechanics over permanent HUD elements.
 - **Decides quickly and expects recommendations.** When asking a question, give a recommended answer so a short "yes" can accept it.
 - **Unanswered questions defaulted to the recommendation.** That convention applied during design; confirm anything new that isn't trivial.
 

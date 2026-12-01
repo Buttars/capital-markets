@@ -239,7 +239,7 @@ storage.cm = {
 
 - **GUI-01** A hotkey MUST open a market window with tabs: Market (prices, history chart, order book), Orders, Catalog (knowledge, recipes, bundles), Contracts, Bank.
 - **GUI-02** The Catalog MUST show buy price, license royalty and owned/licensed state for every entry.
-- **GUI-03** The top of the screen MUST show balance and available credit.
+- **GUI-03** Balance and available credit MUST be shown where the player trades: terminal panels and the market window. The mod MUST NOT add permanent on-screen elements; interactions SHOULD happen on entities and items.
 - **GUI-04** Market events MUST appear in a news ticker and in chat.
 
 **Performance and determinism**
