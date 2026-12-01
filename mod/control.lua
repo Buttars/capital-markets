@@ -1,4 +1,5 @@
 local catalog = require("shared.catalog")
+local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 local loan = require("scripts.loan")
 local starter_post = require("scripts.starter_post")
@@ -47,7 +48,7 @@ local function buy(player, entry)
   player.force.technologies[entry.tech].researched = true
   local name = entry.kind == "knowledge" and { "technology-name." .. entry.tech }
     or prototypes.recipe[entry.id].localised_name
-  player.force.print({ "cm.purchased", player.name, name, entry.price })
+  player.force.print({ "cm.purchased", player.name, name, credits.text(entry.price) })
 end
 
 script.on_init(function()
@@ -89,21 +90,18 @@ end)
 script.on_event(defines.events.on_gui_click, function(event)
   local player = game.get_player(event.player_index)
   local element = event.element
-  if gui.is_top_button(element) then
-    gui.toggle(player)
-    return
-  end
-
   local action = element.tags.cm_action
   if action == "close" then
-    gui.toggle(player)
+    gui.close(player)
+  elseif action == "open-market" then
+    gui.open(player)
   elseif action == "buy" then
     buy(player, catalog.by_tech[element.tags.tech])
     gui.refresh_force(player.force)
   elseif action == "take-loan" then
     local principal = loan.take_starter(wallet.get(player.force))
     if principal then
-      player.force.print({ "cm.loan-taken", player.name, principal })
+      player.force.print({ "cm.loan-taken", player.name, credits.text(principal) })
     end
     gui.refresh_force(player.force)
   end

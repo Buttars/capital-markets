@@ -1,3 +1,4 @@
+local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 
 local loan = {}
@@ -59,7 +60,9 @@ function loan.process_due()
           else
             l.overdue = l.overdue + due
             l.missed = l.missed + 1
-            wallet.force(w).print({ "cm.loan-missed", due, setting("cm-garnish-rate") })
+            wallet
+              .force(w)
+              .print({ "cm.loan-missed", credits.text(due), setting("cm-garnish-rate") })
           end
         end
         l.next_due_tick = l.next_due_tick + l.interval

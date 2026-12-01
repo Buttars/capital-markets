@@ -2,16 +2,21 @@
 -- All numbers are phase 1 placeholders until playtesting.
 local catalog = {}
 
--- Starter post prices per unit, before the fee.
-catalog.prices = {
-  ["wood"] = 10,
-  ["stone"] = 10,
-  ["coal"] = 15,
-  ["iron-ore"] = 15,
-  ["copper-ore"] = 15,
-  ["iron-plate"] = 35,
-  ["copper-plate"] = 35,
+-- Starter post prices per unit, before the fee, in display order.
+catalog.sellables = {
+  { item = "wood", price = 10 },
+  { item = "stone", price = 10 },
+  { item = "coal", price = 15 },
+  { item = "iron-ore", price = 15 },
+  { item = "copper-ore", price = 15 },
+  { item = "iron-plate", price = 35 },
+  { item = "copper-plate", price = 35 },
 }
+
+catalog.prices = {}
+for _, sellable in pairs(catalog.sellables) do
+  catalog.prices[sellable.item] = sellable.price
+end
 
 -- kind "knowledge": `sells` lists raw resources it allows selling, `unlocks` the recipes it enables.
 -- kind "recipes": unlocks the recipe named by `id`.

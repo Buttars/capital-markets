@@ -1,4 +1,5 @@
 local catalog = require("shared.catalog")
+local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 local loan = require("scripts.loan")
 
@@ -6,6 +7,7 @@ local starter_post = {}
 
 local NAME = "cm-starter-post"
 local REFUSAL_COOLDOWN = 5 * 60
+local SALE_COLOR = { 0.6, 1, 0.6 }
 
 local function is_post(entity)
   return entity ~= nil and entity.valid and entity.name == NAME
@@ -39,6 +41,15 @@ function starter_post.ensure(force)
   }
 end
 
+local function show_text(terminal, text, color)
+  local entity = terminal.entity
+  for _, player in pairs(entity.force.connected_players) do
+    if player.surface == entity.surface then
+      player.create_local_flying_text({ text = text, position = entity.position, color = color })
+    end
+  end
+end
+
 local function refuse(terminal, item, required)
   local last = terminal.refused[item]
   if last and game.tick - last < REFUSAL_COOLDOWN then
@@ -50,12 +61,7 @@ local function refuse(terminal, item, required)
   local message = required
       and { "cm.requires-knowledge", icon, { "technology-name." .. required.tech } }
     or { "cm.no-buyer", icon }
-  local entity = terminal.entity
-  for _, player in pairs(entity.force.connected_players) do
-    if player.surface == entity.surface then
-      player.create_local_flying_text({ text = message, position = entity.position })
-    end
-  end
+  show_text(terminal, message)
 end
 
 local function process(terminal, fee)
@@ -75,7 +81,9 @@ local function process(terminal, fee)
 
   if earned > 0 then
     local net = earned - math.floor(earned * fee / 100)
-    wallet.credit(w, loan.garnish(w, net))
+    local received = loan.garnish(w, net)
+    wallet.credit(w, received)
+    show_text(terminal, { "cm.sold", credits.text(received) }, SALE_COLOR)
   end
 end
 
