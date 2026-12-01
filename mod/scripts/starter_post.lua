@@ -9,6 +9,11 @@ local NAME = "cm-starter-post"
 local REFUSAL_COOLDOWN = 5 * 60
 local SALE_COLOR = { 0.6, 1, 0.6 }
 
+-- The fee is rounded per unit so the price shown on the post panel is exactly what is paid.
+function starter_post.net_price(price, fee)
+  return price - math.floor(price * fee / 100)
+end
+
 local function is_post(entity)
   return entity ~= nil and entity.valid and entity.name == NAME
 end
@@ -73,15 +78,14 @@ local function process(terminal, fee)
     local price = catalog.prices[stack.name]
     local required = catalog.sale_knowledge[stack.name]
     if price and not (required and not wallet.owns(w, required)) then
-      earned = earned + inventory.remove(stack) * price
+      earned = earned + inventory.remove(stack) * starter_post.net_price(price, fee)
     else
       refuse(terminal, stack.name, required)
     end
   end
 
   if earned > 0 then
-    local net = earned - math.floor(earned * fee / 100)
-    local received = loan.garnish(w, net)
+    local received = loan.garnish(w, earned)
     wallet.credit(w, received)
     show_text(terminal, { "cm.sold", credits.text(received) }, SALE_COLOR)
   end

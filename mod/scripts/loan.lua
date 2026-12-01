@@ -53,16 +53,18 @@ function loan.process_due()
   for _, w in pairs(storage.cm.wallets) do
     for id, l in pairs(w.loans) do
       if game.tick >= l.next_due_tick then
-        local due = math.min(l.installment, l.remaining - l.overdue)
-        if due > 0 then
+        local installment = math.min(l.installment, l.remaining - l.overdue)
+        if installment > 0 or l.overdue > 0 then
+          local due = installment + l.overdue
           if wallet.debit(w, due) then
             l.remaining = l.remaining - due
-          else
-            l.overdue = l.overdue + due
+            l.overdue = 0
+          elseif installment > 0 then
+            l.overdue = l.overdue + installment
             l.missed = l.missed + 1
             wallet
               .force(w)
-              .print({ "cm.loan-missed", credits.text(due), setting("cm-garnish-rate") })
+              .print({ "cm.loan-missed", credits.text(installment), setting("cm-garnish-rate") })
           end
         end
         l.next_due_tick = l.next_due_tick + l.interval

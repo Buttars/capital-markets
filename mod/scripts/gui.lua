@@ -2,6 +2,7 @@ local catalog = require("shared.catalog")
 local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 local loan = require("scripts.loan")
+local starter_post = require("scripts.starter_post")
 
 local gui = {}
 
@@ -123,7 +124,7 @@ local function refresh_post_panel(player, w)
       label.caption = { "cm.requires", { "technology-name." .. required.tech } }
       label.style.font_color = { 0.6, 0.6, 0.6 }
     else
-      label.caption = credits.text(sellable.price - math.floor(sellable.price * fee / 100))
+      label.caption = credits.text(starter_post.net_price(sellable.price, fee))
       label.style.font_color = { 1, 1, 1 }
     end
   end
