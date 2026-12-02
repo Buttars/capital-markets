@@ -122,6 +122,7 @@ for name, recipe in pairs(data.raw.recipe) do
   local candidate = (unlocked[name] or starts_enabled)
     and not recipe.hidden
     and not overrides.free_recipes[name]
+    and not overrides.blocked_recipes[name]
     and not recipe.parameter
   if candidate then
     local effects = { { type = "unlock-recipe", recipe = name } }

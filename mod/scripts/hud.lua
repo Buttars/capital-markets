@@ -3,6 +3,7 @@
 local credits = require("scripts.credits")
 local gui_util = require("scripts.gui_util")
 local loan = require("scripts.loan")
+local price_tag = require("scripts.price_tag")
 local wallet = require("scripts.wallet")
 
 local hud = {}
@@ -62,9 +63,21 @@ local function ensure(player)
     local row = frame.add({ type = "flow", name = row_name, direction = "horizontal" })
     row.style.horizontal_spacing = 8
     row.style.vertical_align = "center"
+    if row_name == "balance_row" then
+      row.add({
+        type = "sprite-button",
+        sprite = "cm-credits",
+        style = "tool_button",
+        tooltip = { "cm.hud-open" },
+        tags = { cm_action = "open-market" },
+      })
+    end
     row.add({ type = "label", name = "amount", style = "caption_label" })
     row.add({ type = "label", name = "change", tooltip = { "cm.hud-change-tooltip" } })
   end
+  local tag =
+    frame.add({ type = "label", name = "price_row", tooltip = { "cm.hud-price-tooltip" } })
+  tag.style.font_color = { 0.8, 0.8, 0.8 }
   return frame
 end
 
@@ -92,6 +105,21 @@ function hud.refresh(player)
   frame.loan_row.visible = owed > 0
   frame.loan_row.amount.caption = { "cm.hud-loan", credits.text(owed) }
   show_change(frame.loan_row.change, oldest and owed - oldest.owed or 0, false)
+
+  -- The item held in the cursor, the nearest thing to hovering an inventory slot.
+  local stack = player.cursor_stack
+  local quote = stack
+    and stack.valid_for_read
+    and price_tag.quote(
+      player,
+      stack.name,
+      (stack.quality --[[@as LuaQualityPrototype]]).name,
+      player.surface
+    )
+  frame.price_row.visible = quote ~= nil and quote ~= false
+  if quote and stack then
+    frame.price_row.caption = { "", "[item=" .. stack.name .. "] ", quote }
+  end
 end
 
 return hud

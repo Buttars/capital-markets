@@ -1,5 +1,8 @@
 local catalog = require("scripts.catalog")
+local coins = require("scripts.coins")
 local market = require("scripts.market")
+local markets = require("scripts.markets")
+local licenses = require("scripts.licenses")
 local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 local loan = require("scripts.loan")
@@ -84,14 +87,20 @@ end
 local function process(terminal, buys)
   local w = storage.cm.wallets[terminal.wallet_id]
   local inventory = terminal.entity.get_inventory(defines.inventory.chest)
+  coins.deposit(w, inventory --[[@as LuaInventory]])
   ---@type number
   local earned = 0
 
   for _, stack in pairs(inventory.get_contents()) do
-    local price = buys[stack.name] and market.post_sell_price(stack.name)
+    local key = markets.key(stack.name, stack.quality, terminal.market_id)
+    local price = buys[stack.name] and market.post_sell_price(key, w)
     local required = catalog.sale_knowledge(stack.name)
-    if price and not (required and not wallet.owns(w, required)) then
-      earned = earned + market.sell(stack.name, inventory.remove(stack), true)
+    local room = markets.available(key, true)
+    if price and room > 0 and not (required and not licenses.can_use(w, required)) then
+      local count = math.min(stack.count, room) --[[@as integer]]
+      local removed =
+        inventory.remove({ name = stack.name, count = count, quality = stack.quality })
+      earned = earned + licenses.on_sale(w, stack.name, removed, market.sell(key, removed, true, w))
     else
       refuse(terminal, stack.name, required)
     end

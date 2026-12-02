@@ -1,8 +1,11 @@
+local credits = require("scripts.credits")
+local markets = require("scripts.markets")
+
 local gui_util = {}
 
 -- Bump when any panel or window layout changes. They persist in saves, and a control-only change
 -- doesn't trigger on_configuration_changed to rebuild them.
-gui_util.LAYOUT = 7
+gui_util.LAYOUT = 24
 
 gui_util.REMOTE = "cm-remote-terminal"
 gui_util.ICON_SIZE = 24
@@ -54,9 +57,10 @@ end
 ---@param name string
 ---@param entity_name string
 ---@param caption LocalisedString
+---@param gui_type? defines.relative_gui_type the entity window to attach to; a container's by default
 ---@return LuaGuiElement panel
 ---@return boolean fresh
-function gui_util.relative_panel(player, name, entity_name, caption)
+function gui_util.relative_panel(player, name, entity_name, caption, gui_type)
   local panel = player.gui.relative[name]
   if panel and panel.tags.layout == gui_util.LAYOUT then
     return panel, false
@@ -71,12 +75,61 @@ function gui_util.relative_panel(player, name, entity_name, caption)
     caption = caption,
     tags = { layout = gui_util.LAYOUT },
     anchor = {
-      gui = defines.relative_gui_type.container_gui,
+      gui = gui_type or defines.relative_gui_type.container_gui,
       position = defines.relative_gui_position.right,
       name = entity_name,
     },
   })
   return panel, true
+end
+
+-- GUI-03: the balance, plus what the credit line can still lend, wherever money is shown.
+---@return LocalisedString
+function gui_util.balance(w)
+  local available = math.max(0, (w.credit_limit or 0) + math.min(0, w.balance))
+  if w.frozen then
+    return { "cm.balance-frozen", credits.text(w.balance) }
+  end
+  if available <= 0 then
+    return credits.text(w.balance)
+  end
+  return { "cm.balance-with-credit", credits.text(w.balance), credits.text(available) }
+end
+
+-- COMP-03: quality pickers only appear when the quality mod is active.
+---@return boolean
+function gui_util.quality_enabled()
+  return script.active_mods["quality"] ~= nil
+end
+
+---@return "item"|"item-with-quality"
+function gui_util.item_picker()
+  return gui_util.quality_enabled() and "item-with-quality" or "item"
+end
+
+-- The market key an item picker holds: a quality-aware picker gives { name, quality }.
+---@param element LuaGuiElement
+---@return string?
+function gui_util.picked_key(element)
+  local value = element.elem_value
+  if type(value) == "table" then
+    return markets.key(value.name --[[@as string]], value.quality --[[@as string?]])
+  end
+  return value --[[@as string?]]
+end
+
+-- Preset arguments for an item picker showing `item` at `quality`.
+---@param item string?
+---@param quality string?
+---@return table
+function gui_util.picker_value(item, quality)
+  if not item then
+    return {}
+  end
+  if gui_util.quality_enabled() then
+    return { ["item-with-quality"] = { name = item, quality = quality or "normal" } }
+  end
+  return { item = item }
 end
 
 ---@param ticks integer

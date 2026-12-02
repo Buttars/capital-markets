@@ -6,7 +6,7 @@ usage() {
 }
 
 space_age=true
-ticks=1200
+ticks=1500
 log_dir=""
 root="$PWD"
 while [ $# -gt 0 ]; do

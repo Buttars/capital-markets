@@ -5,6 +5,10 @@ local overrides = {}
 -- team can sell from the start; the import terminal and remote terminal are upgrades to buy.
 overrides.free_recipes = { ["wooden-chest"] = true, ["cm-export-terminal"] = true }
 
+-- PROTO-01: recipes that are never craftable and never in the catalog. Science has no use in the
+-- factory; it's sold for standing instead.
+overrides.blocked_recipes = { lab = true, biolab = true }
+
 -- Resources anyone may sell without extraction knowledge.
 overrides.free_resources = { ["wood"] = true, ["stone"] = true }
 
@@ -58,6 +62,131 @@ overrides.fallback_pricing = {
   -- Upgrades whose technology has no science cost (trigger technologies), in credits.
   upgrade = 1000,
 }
+
+-- MKT-05: each quality level multiplies an item's normal price by (1 + premium), so at 1 a rare
+-- item (level 2) is worth 4x normal and legendary (level 5) 32x, roughly tracking how much harder
+-- each tier is to make.
+overrides.quality_premium = 1
+
+-- Order-book pricing model: units NPCs buy or sell per item per minute, before scaling up for
+-- more valuable goods (which have deeper markets).
+overrides.npc_depth_per_minute = 200
+
+-- Banking (BANK-01..06). The credit score runs 0-100 and starts at `score_start`; each input moves
+-- it by the amount given, and net worth adds up to `worth_points` on a log scale. The credit limit
+-- is `credit_per_point` for each point above `score_floor`.
+overrides.bank = {
+  score_start = 50,
+  on_time = 2,
+  on_time_max = 25,
+  missed = -10,
+  contract_done = 3,
+  contract_done_max = 15,
+  contract_failed = -15,
+  worth_points = 10,
+  score_floor = 20,
+  credit_per_point = 250,
+  -- A term loan can be up to this many times the credit limit.
+  term_loan_multiple = 2,
+  -- Missed installments outstanding at once before new purchases freeze.
+  freeze_after = 3,
+}
+
+-- SCI-01: standing earned per science pack sold, more for later colors.
+overrides.science_standing = {
+  ["automation-science-pack"] = 1,
+  ["logistic-science-pack"] = 2,
+  ["military-science-pack"] = 3,
+  ["chemical-science-pack"] = 4,
+  ["production-science-pack"] = 6,
+  ["utility-science-pack"] = 6,
+  ["space-science-pack"] = 10,
+  ["metallurgic-science-pack"] = 8,
+  ["electromagnetic-science-pack"] = 8,
+  ["agricultural-science-pack"] = 8,
+  ["cryogenic-science-pack"] = 12,
+  ["promethium-science-pack"] = 20,
+}
+
+-- SCI-03: customer tiers by standing. Each raises the price and demand depth of that team's sales
+-- and cuts its trading fees (MKT-11). Tier 0 is everyone with less standing than tier 1.
+overrides.customer_tiers = {
+  { threshold = 0, price = 1, depth = 1, fee_discount = 0 },
+  { threshold = 200, price = 1.05, depth = 1.5, fee_discount = 0.2 },
+  { threshold = 2000, price = 1.1, depth = 2, fee_discount = 0.4 },
+  { threshold = 20000, price = 1.2, depth = 3, fee_discount = 0.6 },
+}
+
+-- SCI-06: fresh spoilable science sells for up to this much more (0.5 = +50% when fully fresh).
+overrides.freshness_premium = 0.5
+
+-- CON-01..05: the contract board. Each kind aims for a reward budget at tier 1, scaled up per tier.
+overrides.contracts = {
+  board_size = 6,
+  board_minutes = 20,
+  post_seconds = 60,
+  deposit = 0.1,
+  bulk_share = 0.35,
+  min_value = 5,
+  supply = { budget = 3000, tier_scale = 3, premium = 1.3, min_minutes = 10, max_minutes = 20 },
+  bulk = { budget = 12000, tier_scale = 3, premium = 1.2, min_minutes = 30, max_minutes = 45 },
+  interplanetary = {
+    budget = 20000,
+    tier_scale = 3,
+    premium = 1.6,
+    min_minutes = 40,
+    max_minutes = 60,
+  },
+  interplanetary_share = 0.3,
+  -- declared value; the fee is a share of it.
+}
+
+-- MKT-12: the least NPC trade per item per minute (before scaling for value) that order book depth
+-- and market moves assume, even for an item NPCs aren't trading.
+overrides.npc = { rate_per_minute = 60 }
+
+-- military buildings raise their prices on a planet's market.
+-- Experimental terminals: the bulk terminal's minimum lot and the share of sales it gets back, the
+-- express terminal's surcharge, and the bonus a contract dock adds to what it delivers.
+overrides.experimental =
+  { bulk_lot = 500, bulk_bonus = 0.04, express_surcharge = 0.1, dock_bonus = 0.1 }
+
+-- MKT-16: buyers on the Global Exchange pay more than any one planet's, which is what makes
+-- shipping goods to orbit worth it.
+overrides.market_premium = { global = 1.25 }
+
+-- Production lines: one bundle per product, holding every recipe, process and extraction knowledge in
+-- its supply chain, so a team can specialize in making something worth selling. Products a game
+-- doesn't have are skipped.
+overrides.product_lines = {
+  "steel-plate",
+  "electronic-circuit",
+  "advanced-circuit",
+  "processing-unit",
+  "plastic-bar",
+  "sulfur",
+  "battery",
+  "explosives",
+  "engine-unit",
+  "electric-engine-unit",
+  "flying-robot-frame",
+  "low-density-structure",
+  "rocket-fuel",
+  "solar-panel",
+  "accumulator",
+  "concrete",
+  "piercing-rounds-magazine",
+  "uranium-fuel-cell",
+  -- Space Age
+  "tungsten-carbide",
+  "holmium-plate",
+  "superconductor",
+  "supercapacitor",
+  "carbon-fiber",
+  "lithium-plate",
+  "quantum-processor",
+}
+overrides.product_line_discount = 20
 
 -- Discount percent for the per-technology bundles generated when cm-auto-bundles is on.
 overrides.auto_bundle_discount = 10
@@ -179,10 +308,7 @@ overrides.bundles = {
       "cm-recipe-rail",
       "cm-recipe-locomotive",
       "cm-recipe-cargo-wagon",
-      "cm-recipe-fluid-wagon",
       "cm-recipe-train-stop",
-      "cm-recipe-rail-signal",
-      "cm-recipe-rail-chain-signal",
     },
   },
   {
@@ -227,7 +353,8 @@ overrides.bundles = {
     techs = {
       "cm-recipe-gun-turret",
       "cm-recipe-firearm-magazine",
-      "cm-recipe-piercing-rounds-magazine",
+      "cm-recipe-submachine-gun",
+      "cm-recipe-light-armor",
       "cm-recipe-stone-wall",
       "cm-recipe-gate",
     },
@@ -269,13 +396,9 @@ overrides.bundles = {
     techs = {
       "cm-recipe-flying-robot-frame",
       "cm-recipe-construction-robot",
-      "cm-recipe-logistic-robot",
       "cm-recipe-roboport",
-      "cm-recipe-active-provider-chest",
       "cm-recipe-passive-provider-chest",
       "cm-recipe-storage-chest",
-      "cm-recipe-buffer-chest",
-      "cm-recipe-requester-chest",
     },
   },
   {
@@ -359,6 +482,142 @@ overrides.bundles = {
       "cm-recipe-asteroid-collector",
       "cm-recipe-crusher",
     },
+  },
+  -- Tiers. Each builds on the one before; owned parts are free, so buying a tier after the
+  -- previous costs only what's new.
+  {
+    id = "automation-2",
+    discount = 15,
+    techs = {
+      "cm-recipe-assembling-machine-2",
+      "cm-recipe-fast-inserter",
+      "cm-recipe-steel-furnace",
+    },
+  },
+  {
+    id = "automation-3",
+    discount = 20,
+    techs = {
+      "cm-recipe-assembling-machine-3",
+      "cm-recipe-bulk-inserter",
+      "cm-recipe-electric-furnace",
+    },
+  },
+  {
+    id = "express-logistics",
+    discount = 20,
+    techs = {
+      "cm-recipe-express-transport-belt",
+      "cm-recipe-express-underground-belt",
+      "cm-recipe-express-splitter",
+    },
+  },
+  {
+    id = "turbo-logistics",
+    discount = 20,
+    techs = {
+      "cm-knowledge-process-turbo-transport-belt",
+      "cm-knowledge-process-turbo-underground-belt",
+      "cm-knowledge-process-turbo-splitter",
+    },
+  },
+  {
+    id = "rails-2",
+    discount = 15,
+    techs = {
+      "cm-recipe-rail-signal",
+      "cm-recipe-rail-chain-signal",
+      "cm-recipe-fluid-wagon",
+    },
+  },
+  { id = "rails-3", discount = 15, techs = { "cm-recipe-rail-ramp", "cm-recipe-rail-support" } },
+  {
+    id = "defense-2",
+    discount = 15,
+    techs = {
+      "cm-recipe-piercing-rounds-magazine",
+      "cm-recipe-heavy-armor",
+      "cm-recipe-grenade",
+      "cm-recipe-shotgun",
+      "cm-recipe-shotgun-shell",
+      "cm-recipe-land-mine",
+    },
+  },
+  {
+    id = "defense-3",
+    discount = 20,
+    techs = {
+      "cm-recipe-laser-turret",
+      "cm-recipe-flamethrower-turret",
+      "cm-knowledge-process-flamethrower-ammo",
+      "cm-recipe-uranium-rounds-magazine",
+      "cm-recipe-rocket-launcher",
+      "cm-recipe-rocket",
+      "cm-recipe-explosive-rocket",
+      "cm-recipe-cluster-grenade",
+      "cm-recipe-defender-capsule",
+      "cm-recipe-distractor-capsule",
+      "cm-recipe-destroyer-capsule",
+    },
+  },
+  {
+    id = "artillery",
+    discount = 20,
+    techs = {
+      "cm-recipe-artillery-turret",
+      "cm-recipe-artillery-shell",
+      "cm-recipe-artillery-wagon",
+    },
+  },
+  {
+    id = "armor",
+    discount = 15,
+    techs = {
+      "cm-recipe-modular-armor",
+      "cm-recipe-power-armor",
+      "cm-recipe-power-armor-mk2",
+      "cm-recipe-personal-roboport-equipment",
+      "cm-recipe-solar-panel-equipment",
+      "cm-recipe-battery-equipment",
+      "cm-recipe-exoskeleton-equipment",
+      "cm-recipe-night-vision-equipment",
+      "cm-recipe-energy-shield-equipment",
+      "cm-recipe-personal-laser-defense-equipment",
+      "cm-recipe-fission-reactor-equipment",
+    },
+  },
+  {
+    id = "modules-2",
+    discount = 15,
+    techs = {
+      "cm-recipe-speed-module-2",
+      "cm-recipe-productivity-module-2",
+      "cm-recipe-efficiency-module-2",
+    },
+  },
+  {
+    id = "modules-3",
+    discount = 20,
+    techs = {
+      "cm-recipe-speed-module-3",
+      "cm-recipe-productivity-module-3",
+      "cm-recipe-efficiency-module-3",
+    },
+  },
+  {
+    id = "logistic-robots",
+    discount = 20,
+    techs = {
+      "cm-recipe-logistic-robot",
+      "cm-recipe-requester-chest",
+      "cm-recipe-buffer-chest",
+      "cm-recipe-active-provider-chest",
+    },
+  },
+  {
+    id = "vehicles",
+    discount = 15,
+    techs = { "cm-recipe-car", "cm-recipe-tank", "cm-recipe-spidertron" },
   },
 }
 

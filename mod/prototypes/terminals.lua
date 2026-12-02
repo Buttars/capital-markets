@@ -118,3 +118,55 @@ data:extend({
   shortcut,
   recipe("cm-remote-terminal", { wood = 10, ["iron-plate"] = 5 }),
 })
+
+-- MKT-16: the Global Exchange is reached from orbit. With Space Age that's this terminal, which
+-- can only be built on a space platform (zero gravity); the base game sells by rocket instead.
+if mods["space-age"] then
+  local orbital = container("cm-orbital-exchange", "steel-chest", { r = 0.8, g = 0.55, b = 1 }, 48)
+  orbital.surface_conditions = { { property = "gravity", max = 0 } }
+  local crate = data.raw.item["steel-chest"]
+  data:extend({
+    orbital,
+    item("cm-orbital-exchange", orbital, "f"),
+    recipe("cm-orbital-exchange", {
+      ["steel-plate"] = 20,
+      ["electronic-circuit"] = 20,
+      ["low-density-structure"] = 5,
+    }),
+  })
+end
+
+-- Experimental terminals, each a variant with a trade-off (see scripts/terminals.lua).
+if settings.startup["cm-experimental-terminals"].value then
+  local bulk = container("cm-bulk-terminal", "steel-chest", { r = 0.35, g = 0.85, b = 0.75 }, 96)
+  local express = container("cm-express-terminal", "iron-chest", { r = 1, g = 0.5, b = 0.3 }, 32)
+  local dock = container("cm-contract-dock", "iron-chest", { r = 0.95, g = 0.95, b = 0.5 }, 48)
+  data:extend({
+    bulk,
+    express,
+    dock,
+    item("cm-bulk-terminal", bulk, "g"),
+    item("cm-express-terminal", express, "h"),
+    item("cm-contract-dock", dock, "i"),
+    recipe("cm-bulk-terminal", { ["steel-plate"] = 20, ["iron-gear-wheel"] = 20 }),
+    recipe("cm-express-terminal", { ["iron-plate"] = 20, ["electronic-circuit"] = 10 }),
+    recipe("cm-contract-dock", { ["iron-plate"] = 20, ["stone-brick"] = 20 }),
+  })
+end
+
+-- MP-05: physical currency, only with cm-currency = coins.
+if settings.startup["cm-currency"].value == "coins" then
+  local coin = data.raw.item["coin"] or data.raw.item["iron-plate"]
+  data:extend({
+    {
+      type = "item",
+      name = "cm-coin",
+      icons = {
+        { icon = coin.icon, icon_size = coin.icon_size or 64, tint = { r = 1, g = 0.85, b = 0.4 } },
+      },
+      subgroup = "storage",
+      order = "z[capital-markets]-z",
+      stack_size = 10000,
+    },
+  })
+end

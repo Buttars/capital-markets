@@ -1,13 +1,100 @@
 -- MKT-03 curve pricing for the local market. Each unit sold lowers an item's price and each unit
 -- bought raises it; prices drift back toward equilibrium (the base price) over time. Items are
 -- only tracked once traded or viewed; untracked items sit at equilibrium.
+local events = require("scripts.events")
+local overrides = require("shared.overrides")
 local prices = require("scripts.prices")
+local startup = require("scripts.startup")
 
 local markets = {}
 
 local MARKET = "nauvis"
 local FLOOR = 0.1
 local CEILING = 10
+local NORMAL = "normal"
+local HOME = "nauvis"
+
+-- MKT-05, MKT-16: each quality tier on each market is its own entry. Functions here take a market
+-- key: "item" or "item|quality", prefixed with "market::" for any market but Nauvis, so saves from
+-- before quality and planet markets need no migration.
+---@param item string
+---@param quality? string
+---@param market_id? string
+---@return string
+function markets.key(item, quality, market_id)
+  local key = item
+  if quality and quality ~= NORMAL then
+    key = item .. "|" .. quality
+  end
+  if market_id and market_id ~= HOME then
+    key = market_id .. "::" .. key
+  end
+  return key
+end
+
+---@param key string
+---@return string
+function markets.market_of(key)
+  return key:match("^(.-)::") or HOME
+end
+
+---@param key string
+---@return string item
+---@return string quality
+function markets.split(key)
+  key = key:match("::(.+)$") or key
+  local item, quality = key:match("^(.-)|(.+)$")
+  if item then
+    return item, --[[@as string]]
+      quality --[[@as string]]
+  end
+  return key, NORMAL
+end
+
+-- Rich text for a market key, showing the quality badge when it isn't normal.
+---@param key string
+---@return string
+function markets.icon(key)
+  local item, quality = markets.split(key)
+  if quality == NORMAL then
+    return "[item=" .. item .. "]"
+  end
+  return "[item=" .. item .. ",quality=" .. quality .. "]"
+end
+
+-- Read for every tracked entry every second, so the prototype lookups are cached. Base prices only
+-- change when prices.refresh replaces the price table, which resets the cache; it's derived from
+-- synced state, so every client agrees (DATA-03).
+---@type table<string, number|false>
+local values = {}
+local values_for = nil
+
+-- An item's normal price at a quality tier, before market events.
+---@param key string
+---@return number?
+function markets.normal_value(key)
+  local base_prices = storage.cm.prices and storage.cm.prices.base
+  if values_for ~= base_prices then
+    values, values_for = {}, base_prices
+  end
+  local value = values[key]
+  if value == nil then
+    local item, quality = markets.split(key)
+    local base = prototypes.item[item] and prices.base(item)
+    local tier = prototypes.quality[quality]
+    local premium = overrides.market_premium[markets.market_of(key)] or 1
+    value = base and tier and base * (1 + overrides.quality_premium) ^ tier.level * premium or false
+    values[key] = value
+  end
+  return value or nil
+end
+
+---@param key string
+---@return number?
+function markets.equilibrium(key)
+  local value = markets.normal_value(key)
+  return value and value * events.multiplier(key)
+end
 
 ---@class cm.Period
 ---@field name string
@@ -33,10 +120,16 @@ markets.PERIODS = {
 ---@class cm.MarketItem
 ---@field price number
 ---@field candles table<string, cm.Candle[]>
+---@field npc_buying? number order-book model: units NPCs still buy this minute
+---@field npc_selling? number order-book model: units NPCs still sell this minute
+---@field refill? integer tick the NPC depth next refills
+---@field npc? table abstract NPC rates in saves from before NPC factories; cleared on update
+---@field flow? { start: integer, bought: integer, sold: integer, last_bought: integer, last_sold: integer } NPC trade this minute and last
 
 ---@class cm.Market
 ---@field items table<string, cm.MarketItem>
 ---@field order string[]
+---@field rng LuaRandomGenerator
 
 ---@return cm.Market
 local function market()
@@ -46,6 +139,7 @@ local function market()
     current = { items = {}, order = {} }
     storage.cm.markets[MARKET] = current
   end
+  current.rng = current.rng or game.create_random_generator(11)
   return current
 end
 
@@ -88,11 +182,11 @@ function markets.track(item)
   local list = items()
   local entry = list[item]
   if not entry then
-    local base = prices.base(item)
-    if not base or not prototypes.item[item] then
+    local value = markets.normal_value(item)
+    if not value then
       return nil
     end
-    entry = { price = base, candles = {} }
+    entry = { price = value, candles = {} }
     for _, period in pairs(markets.PERIODS) do
       entry.candles[period.name] = {}
     end
@@ -116,17 +210,48 @@ function markets.price(item)
   if entry then
     return entry.price
   end
-  return prototypes.item[item] and prices.base(item)
+  return markets.normal_value(item)
 end
 
 -- MKT-04: deeper demand for more valuable goods, so raw items saturate fastest. Base price stands in
 -- for refinement level until there's a better measure.
 ---@param item string
+---@param tier_depth? number a customer tier's deeper demand for this team's sales
 ---@return number
-local function step(item)
-  local base = prices.base(item) or 1
+local function step(item, tier_depth)
+  local base = markets.normal_value(item) or 1
   local depth = math.max(1, math.sqrt(base / 10))
-  return settings.global["cm-saturation-rate"].value / 100 / depth --[[@as number]]
+  return settings.global["cm-saturation-rate"].value / 100 / depth / (tier_depth or 1) --[[@as number]]
+end
+
+-- MKT-09 order-book model: NPCs only take or supply so many units a minute, more for deeper
+-- (more valuable) markets. Past that a sale waits and a buy rests until they refill. The other
+-- models have unlimited NPC depth.
+---@param item string
+---@param selling boolean whether a player is selling (NPCs buying)
+---@return number
+function markets.available(item, selling)
+  if startup.pricing_model() ~= "order-book" then
+    return math.huge
+  end
+  local entry = markets.track(item)
+  if not entry then
+    return 0
+  end
+  if not entry.refill or game.tick >= entry.refill then
+    local depth = overrides.npc_depth_per_minute
+      * math.max(1, math.sqrt((markets.normal_value(item) or 1) / 10))
+    entry.npc_buying, entry.npc_selling = depth, depth
+    entry.refill = game.tick - game.tick % 3600 + 3600
+  end
+  return math.floor((selling and entry.npc_buying or entry.npc_selling) --[[@as number]])
+end
+
+---@param item string
+---@param tier_depth? number
+---@return number
+function markets.step(item, tier_depth)
+  return step(item, tier_depth)
 end
 
 -- Total value of `count` units when the price moves by `factor` after each one.
@@ -142,9 +267,9 @@ end
 ---@param selling boolean
 ---@return number gross
 ---@return number factor
-local function quote(item, count, selling)
+local function quote(item, count, selling, depth)
   local price = markets.price(item) or 0
-  local factor = selling and (1 - step(item)) or (1 + step(item))
+  local factor = selling and (1 - step(item, depth)) or (1 + step(item))
   return batch(price, factor, count), factor
 end
 
@@ -152,12 +277,19 @@ end
 ---@param count integer
 ---@param selling boolean
 ---@return number gross
-local function trade(item, count, selling)
-  local gross, factor = quote(item, count, selling)
+local function trade(item, count, selling, depth)
+  local gross, factor = quote(item, count, selling, depth)
   local entry = markets.track(item)
   if entry and count > 0 then
-    local base = prices.base(item) --[[@as number]]
+    local base = markets.normal_value(item) --[[@as number]]
     entry.price = math.min(base * CEILING, math.max(base * FLOOR, entry.price * factor ^ count))
+    if selling then
+      if entry.npc_buying then
+        entry.npc_buying = math.max(0, entry.npc_buying - count)
+      end
+    elseif entry.npc_selling then
+      entry.npc_selling = math.max(0, entry.npc_selling - count)
+    end
     record(entry)
     for _, period in pairs(markets.PERIODS) do
       local list = entry.candles[period.name]
@@ -174,9 +306,10 @@ end
 
 ---@param item string
 ---@param count integer
+---@param depth? number a customer tier's deeper demand for this team's sales
 ---@return number gross
-function markets.quote_sell(item, count)
-  return (quote(item, count, true))
+function markets.quote_sell(item, count, depth)
+  return (quote(item, count, true, depth))
 end
 
 ---@param item string
@@ -188,9 +321,10 @@ end
 
 ---@param item string
 ---@param count integer
+---@param depth? number a customer tier's deeper demand for this team's sales
 ---@return number gross
-function markets.sell(item, count)
-  return trade(item, count, true)
+function markets.sell(item, count, depth)
+  return trade(item, count, true, depth)
 end
 
 ---@param item string
@@ -203,8 +337,9 @@ end
 -- How many units can be sold before the unit price falls below `minimum`.
 ---@param item string
 ---@param minimum number
+---@param depth? number a customer tier's deeper demand for this team's sales
 ---@return integer
-function markets.units_above(item, minimum)
+function markets.units_above(item, minimum, depth)
   local price = markets.price(item) or 0
   if minimum <= 0 then
     return math.huge --[[@as integer]]
@@ -212,7 +347,110 @@ function markets.units_above(item, minimum)
   if price < minimum then
     return 0
   end
-  return math.floor(math.log(minimum / price) / math.log(1 - step(item))) + 1
+  local units = math.floor(math.log(minimum / price) / math.log(1 - step(item, depth))) + 1
+  return math.min(units, markets.available(item, true)) --[[@as integer]]
+end
+
+-- How many units can be bought before the unit price rises above `maximum`.
+---@param item string
+---@param maximum number
+---@return integer
+function markets.units_below(item, maximum)
+  local price = markets.price(item)
+  if not price or price > maximum then
+    return 0
+  end
+  local units = math.floor(math.log(maximum / price) / math.log(1 + step(item))) + 1
+  return math.min(units, markets.available(item, false)) --[[@as integer]]
+end
+
+-- Market keys tracked on one market.
+---@param market_id string
+---@return string[]
+function markets.tracked_in(market_id)
+  local list = {}
+  for _, key in pairs(market().order) do
+    if markets.market_of(key) == market_id then
+      table.insert(list, key)
+    end
+  end
+  return list
+end
+
+-- Items that have been traded or viewed, in the order they were first tracked.
+---@return string[]
+function markets.tracked()
+  return market().order
+end
+
+-- MKT-12: NPC trade is real: NPC factories (scripts/npc) buy and sell through npc_buy and npc_sell,
+-- which count it, so the rates below are measured over the last full minute.
+---@param entry cm.MarketItem
+local function roll_flow(entry)
+  local minute = game.tick - game.tick % 3600
+  local flow = entry.flow
+  if not flow then
+    flow = { start = minute, bought = 0, sold = 0, last_bought = 0, last_sold = 0 }
+    entry.flow = flow
+  elseif flow.start < minute then
+    local fresh = flow.start == minute - 3600
+    flow.last_bought = fresh and flow.bought or 0
+    flow.last_sold = fresh and flow.sold or 0
+    flow.bought, flow.sold, flow.start = 0, 0, minute
+  end
+  return flow
+end
+
+-- An NPC buying from the market: a trade like any other, counted as NPC demand.
+---@param item string market key
+---@param count integer
+---@return number cost
+function markets.npc_buy(item, count)
+  local entry = markets.track(item)
+  if not entry or count <= 0 then
+    return 0
+  end
+  local flow = roll_flow(entry)
+  flow.bought = flow.bought + count
+  return markets.buy(item, count)
+end
+
+-- An NPC selling to the market, counted as NPC supply.
+---@param item string market key
+---@param count integer
+---@return number proceeds
+function markets.npc_sell(item, count)
+  local entry = markets.track(item)
+  if not entry or count <= 0 then
+    return 0
+  end
+  local flow = roll_flow(entry)
+  flow.sold = flow.sold + count
+  return markets.sell(item, count)
+end
+
+-- How much NPC trade an item sees per minute, for order book depth and the cost of moving its
+-- market: what NPCs actually traded last minute, but never less than a base for deeper (more
+-- valuable) markets, so a quiet item still has some depth.
+---@param item string
+---@return number
+function markets.npc_rate(item)
+  local value = markets.normal_value(item) or 1
+  local base = overrides.npc.rate_per_minute * math.max(1, math.sqrt(value / 10))
+  local demand, supply = markets.npc_rates(item)
+  return math.max(base, (demand + supply) / 2)
+end
+
+---@param item string
+---@return number demand per minute
+---@return number supply per minute
+function markets.npc_rates(item)
+  local entry = items()[item]
+  if not entry then
+    return 0, 0
+  end
+  local flow = roll_flow(entry)
+  return flow.last_bought, flow.last_sold
 end
 
 -- Called every tick. PERF-01: each tick updates a sixtieth of the tracked items, so every item
@@ -226,9 +464,11 @@ function markets.tick(tick)
   for i = tick % 60 + 1, #order, 60 do
     local item = order[i]
     local entry = list[item]
-    local base = prices.base(item)
-    if entry and base then
-      entry.price = entry.price + (base - entry.price) * closed
+    local target = markets.equilibrium(item)
+    if entry and target then
+      entry.price = entry.price + (target - entry.price) * closed
+      -- Saves from before NPC factories kept abstract NPC rates here.
+      entry.npc = nil
       record(entry)
     end
   end

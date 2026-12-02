@@ -1,6 +1,7 @@
 -- The starter loan has no schedule: interest compounds on whatever is owed until it is repaid in
 -- full, and the team chooses how to repay, by paying directly and/or by sending a share of every
 -- sale to the loan.
+local bank = require("scripts.bank")
 local wallet = require("scripts.wallet")
 
 local loan = {}
@@ -99,6 +100,8 @@ end
 ---@param amount number
 ---@return number
 function loan.autopay(w, amount)
+  -- Overdue term-loan installments are garnished first (BANK-05).
+  amount = bank.garnish(w, amount)
   local l = loan.active(w)
   local share = w.autopay or 0
   if not l or share <= 0 or amount <= 0 then

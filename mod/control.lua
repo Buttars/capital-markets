@@ -1,19 +1,35 @@
 local catalog = require("scripts.catalog")
 local overrides = require("shared.overrides")
+local price_tag = require("scripts.price_tag")
 local prices = require("scripts.prices")
 local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
 local loan = require("scripts.loan")
+local bank = require("scripts.bank")
+local coins = require("scripts.coins")
+local contracts = require("scripts.contracts")
+local rockets = require("scripts.rockets")
+local standing = require("scripts.standing")
+local places = require("scripts.places")
 local starter_post = require("scripts.starter_post")
 local gui = require("scripts.gui")
 local search = require("scripts.search")
 local terminals = require("scripts.terminals")
 local imports = require("scripts.imports")
+local orders = require("scripts.orders")
 local exports = require("scripts.exports")
+local circuits = require("scripts.circuits")
+local fluids = require("scripts.fluids")
+local junker = require("scripts.junker")
+local market_events = require("scripts.events")
 local gui_util = require("scripts.gui_util")
 local hud = require("scripts.hud")
 local markets = require("scripts.markets")
+local market = require("scripts.market")
 local price_gui = require("scripts.price_gui")
+local chart = require("scripts.chart")
+local startup = require("scripts.startup")
+local licenses = require("scripts.licenses")
 
 local STARTING_ITEMS = { ["pistol"] = 1, ["firearm-magazine"] = 10 }
 
@@ -65,7 +81,8 @@ local function buy(player, entry)
   if wallet.owns(w, entry) then
     return
   end
-  local price = catalog.price(entry, w)
+  local licensed = licenses.of(w, entry) ~= nil
+  local price = licensed and licenses.buyout_price(w, entry) or catalog.price(entry, w)
   if not wallet.debit(w, price) then
     player.print({ "cm.cannot-afford" })
     return
@@ -74,7 +91,29 @@ local function buy(player, entry)
     or entry.name
   local force = player.force --[[@as LuaForce]]
   grant(force, w, entry)
-  force.print({ "cm.purchased", player.name, name, credits.text(price) })
+  if licensed then
+    licenses.release(w, entry)
+  end
+  player.play_sound({ path = "utility/research_completed" })
+  force.print({
+    licensed and "cm.bought-out" or "cm.purchased",
+    player.name,
+    name,
+    credits.text(price),
+  })
+end
+
+---@param player LuaPlayer
+---@param entry cm.Entry?
+local function license(player, entry)
+  local force = player.force --[[@as LuaForce]]
+  local w = wallet.get(force)
+  if not entry or not licenses.licensable(entry) or licenses.can_use(w, entry) then
+    return
+  end
+  licenses.grant(force, w, entry)
+  local rate = settings.global["cm-royalty-rate"].value --[[@as number]]
+  force.print({ "cm.licensed", player.name, entry.name, rate })
 end
 
 local function buy_bundle(player, bundle)
@@ -95,6 +134,7 @@ local function buy_bundle(player, bundle)
       grant(player.force, w, entry)
     end
   end
+  player.play_sound({ path = "utility/research_completed" })
   player.force.print({ "cm.purchased", player.name, bundle.name, credits.text(price) })
 end
 
@@ -120,6 +160,7 @@ end
 script.on_init(function()
   storage.cm = { wallets = {}, terminals = {}, next_id = { loan = 1 } }
   ensure_storage()
+  startup.record()
   prices.refresh()
   setup_freeplay()
   for _, force in pairs(game.forces) do
@@ -129,8 +170,10 @@ end)
 
 script.on_configuration_changed(function()
   ensure_storage()
+  startup.record()
   prices.refresh()
   terminals.scan()
+  licenses.scan()
   for _, w in pairs(storage.cm.wallets) do
     local force = wallet.force(w)
     if force then
@@ -155,6 +198,7 @@ end)
 
 script.on_event(defines.events.on_force_created, function(event)
   setup_force(event.force)
+  chart.hide_from(event.force)
 end)
 
 ---@param handler fun(player: LuaPlayer)
@@ -199,8 +243,9 @@ end)
 
 script.on_event(defines.events.on_gui_closed, function(event)
   local element = event.element
-  if element and gui.is_window(element) then
-    element.destroy()
+  local player = game.get_player(event.player_index)
+  if player and element and gui.is_window(element) then
+    gui.close(player)
   end
 end)
 
@@ -253,10 +298,27 @@ script.on_event(defines.events.on_gui_click, function(event)
   local action = tags.cm_action
   if action == "close" then
     gui.close(player)
+  elseif action == "contract-chart" then
+    gui.show_chart(player, tags.item --[[@as string]])
+  elseif action == "price-buy" or action == "price-sell" then
+    local prices_tab = gui.prices_tab(player)
+    local key = prices_tab and prices_tab.tags.item --[[@as string?]]
+    if key and key ~= "" then
+      if action == "price-buy" then
+        gui.quick_order(player, key)
+      else
+        local refusal = gui.quick_sell(player, key)
+        if refusal then
+          player.print(refusal)
+        end
+      end
+    end
   elseif action == "open-market" then
     gui.open(player)
   elseif action == "buy" then
     buy(player, catalog.by_tech(tags.tech))
+  elseif action == "license" then
+    license(player, catalog.by_tech(tags.tech))
   elseif action == "buy-bundle" then
     buy_bundle(player, catalog.bundle(tags.bundle))
   elseif action == "take-loan" then
@@ -272,6 +334,35 @@ script.on_event(defines.events.on_gui_click, function(event)
     end
   elseif action == "place-order" then
     report(player, gui.place_order(player))
+  elseif action == "take-term-loan" then
+    local amount = math.floor(bank.term_loan_max(w) * tags.share --[[@as number]] / 100)
+    local ok, refusal = bank.take_loan(w, amount)
+    if ok then
+      force.print({ "cm.term-loan-taken", player.name, credits.text(amount) })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "pay-overdue" then
+    local paid = bank.pay_overdue(w)
+    if paid > 0 then
+      force.print({ "cm.overdue-paid", player.name, credits.text(paid) })
+    end
+  elseif action == "withdraw-coins" then
+    local paid, refusal = coins.withdraw(w, wallet.id(force), gui.coin_amount(player) or 0)
+    if paid > 0 then
+      force.print({ "cm.coins-withdrawn", player.name, paid })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "take-contract" then
+    local ok, refusal = contracts.take(w, wallet.id(force), tags.id --[[@as integer]])
+    if ok then
+      force.print({ "cm.contract-taken", player.name })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "cancel-order" then
+    orders.cancel(player, tags.id --[[@as integer]])
   elseif action == "import-order" then
     gui.open(player, {
       tab = "orders",
@@ -281,6 +372,25 @@ script.on_event(defines.events.on_gui_click, function(event)
     local terminal = own_terminal(player, tags.unit)
     if terminal then
       exports.add_rule(terminal)
+    end
+  elseif action == "export-sell-now" or action == "export-sell-held" then
+    local terminal = own_terminal(player, tags.unit)
+    if terminal then
+      local sold, earned
+      if action == "export-sell-held" then
+        sold, earned = exports.sell_held(terminal)
+      else
+        local rule = (terminal.rules or {})[
+          tags.index --[[@as integer]]
+        ]
+        sold, earned = 0, 0
+        if rule and rule.item then
+          sold, earned = exports.sell_once(terminal, rule.item, rule.quality or "normal")
+        end
+      end
+      player.print(
+        sold > 0 and { "cm.sold-once", sold, credits.text(earned) } or { "cm.sold-once-none" }
+      )
     end
   elseif action == "export-remove" then
     local terminal = own_terminal(player, tags.unit)
@@ -295,7 +405,7 @@ end)
 
 ---@param player LuaPlayer
 ---@param element LuaGuiElement
----@param value string?
+---@param value string|PrototypeWithQuality|nil
 local function on_input(player, element, value)
   local tags = element.tags
   local action = tags.cm_action
@@ -306,12 +416,33 @@ local function on_input(player, element, value)
     if prices_tab then
       price_gui.apply_filter(player, prices_tab)
     end
-  elseif action == "order-input" or action == "export-select" then
+  elseif action == "order-input" or action == "export-select" or action == "contract-filter" then
     gui.refresh_player(player)
   elseif action == "export-field" then
     local terminal = own_terminal(player, tags.unit)
     if terminal then
       exports.set_field(terminal, tags.index --[[@as integer]], tags.field --[[@as string]], value)
+    end
+  elseif action == "fluid-field" then
+    local terminal = own_terminal(player, tags.unit)
+    if terminal then
+      local field = tags.field --[[@as string]]
+      fluids.set_field(
+        terminal,
+        field,
+        field == "mode" and element.selected_index or value --[[@as string?]]
+      )
+    end
+  elseif action == "combinator-field" then
+    local terminal = own_terminal(player, tags.unit)
+    if terminal then
+      local value = element.selected_index
+      local units = tags.units --[[@as integer[]?]]
+      if units then
+        value = units[value] or 0
+      end
+      circuits.set_field(terminal, tags.field --[[@as string]], value)
+      gui.refresh_player(player)
     end
   elseif action == "autopay" then
     loan.set_autopay(wallet.get(player.force --[[@as LuaForce]]), tonumber(value))
@@ -328,7 +459,18 @@ end)
 script.on_event(defines.events.on_gui_elem_changed, function(event)
   local player = game.get_player(event.player_index)
   if player then
-    on_input(player, event.element, event.element.elem_value --[[@as string?]])
+    on_input(
+      player,
+      event.element,
+      event.element.elem_value --[[@as string|PrototypeWithQuality|nil]]
+    )
+  end
+end)
+
+script.on_event(defines.events.on_gui_checked_state_changed, function(event)
+  local player = game.get_player(event.player_index)
+  if player then
+    on_input(player, event.element, tostring(event.element.state))
   end
 end)
 
@@ -360,10 +502,12 @@ script.on_event(defines.events.on_player_removed, function(event)
   search.reset(event.player_index)
 end)
 
-local TERMINAL_FILTERS = {
-  { filter = "name", name = terminals.IMPORT },
-  { filter = "name", name = terminals.EXPORT },
-}
+local TERMINAL_FILTERS = {}
+local TERMINAL_NAMES = {}
+for _, name in pairs(terminals.existing_names()) do
+  table.insert(TERMINAL_FILTERS, { filter = "name", name = name })
+  TERMINAL_NAMES[name] = true
+end
 
 local built_filters = {}
 for _, filter in pairs(starter_post.built_filters) do
@@ -372,11 +516,18 @@ end
 for _, filter in pairs(TERMINAL_FILTERS) do
   table.insert(built_filters, filter)
 end
+local CRAFTERS = {}
+for _, type in pairs(licenses.CRAFTER_TYPES) do
+  CRAFTERS[type] = true
+  table.insert(built_filters, { filter = "type", type = type })
+end
 
 local function on_built(event)
   local entity = event.entity
-  if entity.name == terminals.IMPORT or entity.name == terminals.EXPORT then
+  if TERMINAL_NAMES[entity.name] then
     terminals.register(entity)
+  elseif CRAFTERS[entity.type] then
+    licenses.register(entity)
   else
     starter_post.on_built(event)
   end
@@ -389,13 +540,32 @@ script.on_event(defines.events.script_raised_revive, on_built, built_filters)
 
 script.on_nth_tick(60, function()
   starter_post.process_all()
+  circuits.process()
   exports.process()
+  junker.process()
+  fluids.process()
+  market_events.tick()
+  if game.tick % 600 == 0 then
+  end
   imports.process()
+  orders.process()
   loan.accrue()
+  bank.tick()
+  standing.tick()
+  contracts.tick(places.list())
   terminals.prune()
   hud.sample()
   gui.refresh_all()
 end)
+
+script.on_event(defines.events.on_selected_entity_changed, price_tag.on_selected)
+
+script.on_event(
+  defines.events.on_player_cursor_stack_changed,
+  for_player(function(player)
+    hud.refresh(player)
+  end)
+)
 
 script.on_event(defines.events.on_gui_selected_tab_changed, for_player(gui.refresh_player))
 
@@ -428,6 +598,16 @@ remote.add_interface("cm_debug", {
   price = function(item)
     return markets.price(item)
   end,
+  ---@param item string
+  ---@param quality string
+  normal_value = function(item, quality)
+    return markets.normal_value(markets.key(item, quality))
+  end,
+  ---@param item string
+  ---@param quality string
+  quality_price = function(item, quality)
+    return markets.price(markets.key(item, quality))
+  end,
   -- Buys a catalog entry for a force without a player, as the market window would.
   ---@param force_name string
   ---@param tech string
@@ -443,6 +623,380 @@ remote.add_interface("cm_debug", {
     wallet.debit(w, price)
     grant(force, w, entry)
     return price
+  end,
+  ---@param force_name string
+  ---@param tech string
+  license = function(force_name, tech)
+    local force = game.forces[force_name]
+    local entry = catalog.by_tech(tech)
+    if not entry then
+      return false
+    end
+    licenses.grant(force, wallet.get(force), entry)
+    return true
+  end,
+  ---@param force_name string
+  ---@param tech string
+  license_paid = function(force_name, tech)
+    local license = wallet.get(game.forces[force_name]).licensed[tech]
+    return license and license.paid
+  end,
+  ---@param item string
+  ---@param force_name string
+  build_cost = function(item, force_name)
+    local build = market.build_cost(item, game.forces[force_name])
+    return build
+      and {
+        recipe = build.recipe.name,
+        per_unit = build.per_unit,
+        materials = build.materials,
+        manufacturing = build.manufacturing,
+      }
+  end,
+  ---@param item string
+  buy_price = function(item)
+    return market.buy_price(item)
+  end,
+  ---@param item string
+  base_price = function(item)
+    return prices.base(item)
+  end,
+  ---@param force_name string
+  ---@param amount integer
+  set_balance = function(force_name, amount)
+    wallet.get(game.forces[force_name]).balance = amount
+  end,
+  -- Profiles one full second of royalty polling (all slices) and logs it.
+  profile_royalties = function()
+    local profiler = helpers.create_profiler()
+    for tick = game.tick, game.tick + 59 do
+      licenses.tick(tick)
+    end
+    profiler.stop()
+    log({ "", "CM-TEST royalty second: ", profiler })
+  end,
+  ---@param unit integer
+  ---@param mode string
+  ---@param fluid string
+  ---@param amount integer
+  fluid_rule = function(unit, mode, fluid, amount)
+    local terminal = terminals.get(unit)
+    if not terminal then
+      return false
+    end
+    terminal.fluid_rule =
+      { mode = mode == "buy" and "buy" or "sell", fluid = fluid, amount = amount }
+    return true
+  end,
+  ---@param item string
+  ---@param kind "surge"|"glut"
+  start_event = function(item, kind)
+    local event = market_events.start({ item }, kind)
+    return event and event.multiplier
+  end,
+  ---@param force_name string
+  ---@param item string
+  ---@param count integer
+  ---@param limit integer
+  ---@param unit integer
+  limit_order = function(force_name, item, count, limit, unit)
+    local order = orders.create(game.forces[force_name], item, count, limit, unit)
+    return order and order.id
+  end,
+  ---@param id integer
+  order = function(id)
+    local order = storage.cm.orders and storage.cm.orders[id]
+    return order
+      and {
+        filled = order.filled,
+        escrow = order.escrow,
+        limit = order.limit,
+        quantity = order.quantity,
+      }
+  end,
+  -- Overrides the recorded pricing model, as a different startup setting would have.
+  ---@param model string
+  set_pricing_model = function(model)
+    storage.cm.startup_settings["cm-pricing-model"] = model
+  end,
+  ---@param item string
+  ---@param selling boolean
+  available = function(item, selling)
+    return markets.available(item, selling)
+  end,
+  -- Draws a chart of an item's minute candles for nobody in particular, as the headless test can't
+  -- have a viewer. Returns the objects drawn and whether the chart surface is hidden from a force.
+  ---@param item string
+  ---@param force_name string
+  chart = function(item, force_name)
+    local entry = markets.track(item)
+    if not entry then
+      return nil
+    end
+    local drawn = chart.draw_at(100000, nil, {
+      candles = entry.candles["1m"],
+      normal = markets.normal_value(item) or entry.price,
+    })
+    return { drawn = drawn, hidden = game.forces[force_name].get_surface_hidden(chart.surface()) }
+  end,
+  ---@param unit integer
+  ---@param mode "prices"|"saturation"|"account"|"orders"|"control"
+  ---@param sell_unit? integer
+  ---@param buy_unit? integer
+  ---@param channel? "bid"|"ask"
+  configure_combinator = function(unit, mode, sell_unit, buy_unit, channel)
+    local terminal = terminals.get(unit)
+    if not terminal or not terminal.circuit then
+      return false
+    end
+    terminal.circuit.mode = mode
+    terminal.circuit.sell_unit = sell_unit
+    terminal.circuit.buy_unit = buy_unit
+    terminal.circuit.channel = channel or "ask"
+    return true
+  end,
+  -- The signals a market combinator is outputting, as { [signal name] = value }.
+  ---@param unit integer
+  combinator_output = function(unit)
+    local terminal = terminals.get(unit)
+    local behavior = terminal and terminal.entity.get_control_behavior() --[[@as LuaConstantCombinatorControlBehavior?]]
+    local section = behavior and behavior.get_section(1)
+    local out = {}
+    for _, filter in pairs(section and section.filters or {}) do
+      if filter.value then
+        out[filter.value.name .. ":" .. (filter.value.quality or "normal")] = filter.min
+      end
+    end
+    return out
+  end,
+  ---@param unit integer
+  combinator_buys = function(unit)
+    local terminal = terminals.get(unit)
+    return terminal and terminal.circuit and terminal.circuit.buys
+  end,
+  -- Units still on their way to an import terminal.
+  ---@param unit integer
+  ---@param item string
+  sell_once = function(unit, item)
+    local terminal = terminals.get(unit)
+    if not terminal then
+      return 0
+    end
+    return (exports.sell_once(terminal, item, "normal"))
+  end,
+  ---@param unit integer
+  ---@param index integer
+  ---@param field string
+  ---@param value string
+  export_field = function(unit, index, field, value)
+    local terminal = terminals.get(unit)
+    if terminal then
+      exports.set_field(terminal, index, field, value)
+    end
+  end,
+  ---@param unit integer
+  export_rules = function(unit)
+    local terminal = terminals.get(unit)
+    return terminal and terminal.rules
+  end,
+  ---@param force_name string
+  ---@param amount integer
+  spend = function(force_name, amount)
+    return wallet.debit(wallet.get(game.forces[force_name]), amount)
+  end,
+  ---@param force_name string
+  bank_state = function(force_name)
+    local w = wallet.get(game.forces[force_name])
+    return {
+      score = bank.score(w),
+      limit = w.credit_limit or 0,
+      carry = bank.credit(w).interest_carry,
+      overdue = w.overdue or 0,
+      frozen = w.frozen == true,
+      loans = #bank.loans(w),
+    }
+  end,
+  ---@param force_name string
+  ---@param amount integer
+  take_term_loan = function(force_name, amount)
+    return (bank.take_loan(wallet.get(game.forces[force_name]), amount))
+  end,
+  -- Makes every term loan installment due now, so a test needn't wait minutes.
+  ---@param force_name string
+  loans_due = function(force_name)
+    for _, term in pairs(bank.loans(wallet.get(game.forces[force_name]))) do
+      term.next_due = game.tick
+    end
+  end,
+  ---@param force_name string
+  ---@param amount integer
+  sale_proceeds = function(force_name, amount)
+    return loan.autopay(wallet.get(game.forces[force_name]), amount)
+  end,
+  ---@param force_name string
+  standing = function(force_name)
+    local w = wallet.get(game.forces[force_name])
+    local index = standing.tier(w)
+    return { value = standing.get(w), tier = index }
+  end,
+  ---@param item string
+  ---@param force_name string
+  sell_price = function(item, force_name)
+    return market.sell_price(item, wallet.get(game.forces[force_name]))
+  end,
+  ---@param kind? "supply"|"bulk"|"interplanetary"
+  post_contract = function(kind)
+    local contract = contracts.post_now(standing.DEFAULT_MARKET, kind or "supply")
+    return contract
+      and {
+        kind = contract.kind,
+        market_id = contract.market_id,
+        origin = contract.origin,
+        id = contract.id,
+        item = contract.item,
+        quantity = contract.quantity,
+        reward = contract.reward,
+        deposit = contract.deposit,
+        tier = contract.tier,
+      }
+  end,
+  ---@param force_name string
+  ---@param id integer
+  take_contract = function(force_name, id)
+    local force = game.forces[force_name]
+    -- Tests take any tier's contract, so lift the team into the top tier first.
+    local w = wallet.get(force)
+    w.standing = w.standing or {}
+    w.standing[standing.DEFAULT_MARKET] = 1000000
+    return (contracts.take(w, wallet.id(force), id))
+  end,
+  -- Delivers all of a contract at once, as if through a contract dock when `docked`.
+  ---@param force_name string
+  ---@param id integer
+  ---@param docked boolean
+  deliver_contract = function(force_name, id, docked)
+    local contract = storage.cm.contract_board.list[id]
+    local force = game.forces[force_name]
+    if not contract or not force then
+      return 0
+    end
+    return contracts.deliver(
+      wallet.id(force),
+      contract.market_id,
+      contract.item,
+      contract.quantity,
+      docked
+    )
+  end,
+  ---@param id integer
+  expire_contract = function(id)
+    local contract = storage.cm.contract_board and storage.cm.contract_board.list[id]
+    if contract then
+      contract.deadline = game.tick
+    end
+  end,
+  ---@param id integer
+  contract = function(id)
+    local contract = storage.cm.contract_board and storage.cm.contract_board.list[id]
+    return contract and { delivered = contract.delivered }
+  end,
+  ---@param force_name string
+  credit_record = function(force_name)
+    local credit = bank.credit(wallet.get(game.forces[force_name]))
+    return { done = credit.contracts_done, failed = credit.contracts_failed }
+  end,
+  -- Sells a set of items as rocket cargo would be sold, without launching a rocket.
+  ---@param force_name string
+  ---@param items table<string, integer>
+  rocket_cargo = function(force_name, items)
+    local inventory = game.create_inventory(10)
+    for name, count in pairs(items) do
+      inventory.insert({ name = name, count = count })
+    end
+    local received = rockets.sell_cargo(game.forces[force_name], inventory)
+    local left = inventory.get_item_count()
+    inventory.destroy()
+    return { received = received, left = left }
+  end,
+  ---@param force_name string
+  ---@param market_id string
+  ---@param value number
+  set_standing = function(force_name, market_id, value)
+    local w = wallet.get(game.forces[force_name])
+    w.standing = w.standing or {}
+    w.standing[market_id] = value
+  end,
+  ---@param unit integer
+  terminal_market = function(unit)
+    local terminal = terminals.get(unit)
+    return terminal and terminal.market_id
+  end,
+  market_price = function(item, market_id)
+    return markets.price(markets.key(item, nil, market_id))
+  end,
+  ---@param item string
+  book = function(item)
+    local asks, bids = market.book(item)
+    local player_bids = 0
+    for _, level in pairs(bids) do
+      player_bids = player_bids + (level.npc and 0 or 1)
+    end
+    local stats = market.stats(item)
+    return {
+      asks = #asks,
+      bids = #bids,
+      best_ask = asks[1] and asks[1].price,
+      best_bid = bids[1] and bids[1].price,
+      player_bids = player_bids,
+      demand = stats.demand,
+      supply = stats.supply,
+    }
+  end,
+  -- Test mods can't change another mod's settings, so this does it for them.
+  ---@param name string
+  ---@param value boolean|number|string
+  set_setting = function(name, value)
+    settings.global[name] = { value = value }
+  end,
+  margins = function()
+    local list = {}
+    for _, m in pairs(catalog.margins()) do
+      table.insert(list, {
+        item = m.item,
+        value = m.value,
+        raw = m.raw,
+        tier = m.entry.tier,
+        seconds = m.seconds,
+        unlock = catalog.price(m.entry),
+      })
+    end
+    return list
+  end,
+  ---@param product string
+  production_line = function(product)
+    for _, bundle in pairs(catalog.bundles()) do
+      if bundle.product == product then
+        local techs = {}
+        for _, entry in pairs(bundle.entries) do
+          techs[entry.tech] = true
+        end
+        return {
+          techs = techs,
+          count = #bundle.entries,
+          value = prices.base(product),
+          raw = catalog.raw_cost(product),
+        }
+      end
+    end
+  end,
+  ---@param force_name string
+  ---@param item string
+  ---@param count integer
+  ---@param unit integer
+  order_now = function(force_name, item, count, unit)
+    local force = game.forces[force_name]
+    local player = { force = force, name = force_name }
+    return imports.place(player --[[@as LuaPlayer]], item, count, unit)
   end,
   -- Profiles one full second of market updates (all 60 slices) and logs it.
   profile_market = function()
@@ -461,4 +1015,9 @@ remote.add_interface("cm_debug", {
 
 script.on_event(defines.events.on_tick, function(event)
   markets.tick(event.tick)
+  licenses.tick(event.tick)
 end)
+
+script.on_event(defines.events.on_pre_player_crafted_item, licenses.on_pre_craft)
+
+script.on_event(defines.events.on_cargo_pod_finished_ascending, rockets.on_pod_ascended)

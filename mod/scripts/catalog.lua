@@ -2,6 +2,7 @@
 -- prototypes on first use, so it is identical on every client and never stored (DATA-03).
 local overrides = require("shared.overrides")
 local prices = require("scripts.prices")
+local startup = require("scripts.startup")
 
 local catalog = {}
 
@@ -24,6 +25,7 @@ local catalog = {}
 ---@field discount number
 ---@field entries cm.Entry[]
 ---@field tier integer
+---@field product? string for a production line, what it makes
 
 ---@class cm.Source
 ---@field tech string
@@ -164,6 +166,46 @@ local function assign_tiers()
   end
 end
 
+-- Which catalog entry makes each product: the recipe named after it when there is one. Mined and
+-- anchored raw materials (ore, crude oil, water) count as raw even if some recipe also makes them.
+---@type table<string, cm.Entry>
+local makers = {}
+
+local function find_makers()
+  makers = {}
+  for recipe_name, entry in pairs(by_recipe) do
+    local recipe = prototypes.recipe[recipe_name]
+    for _, product in pairs(recipe and recipe.products or {}) do
+      local raw = sale_knowledge[product.name] or overrides.raw_values[product.name]
+      if not raw and (not makers[product.name] or recipe_name == product.name) then
+        makers[product.name] = entry
+      end
+    end
+  end
+end
+
+-- Every catalog entry needed to make `item` from raw resources, extraction knowledge included.
+---@param item string
+---@param seen table<string, boolean>
+---@param techs string[]
+local function supply_chain(item, seen, techs)
+  if seen[item] then
+    return
+  end
+  seen[item] = true
+  if sale_knowledge[item] then
+    table.insert(techs, sale_knowledge[item].tech)
+  end
+  local entry = makers[item]
+  if not entry then
+    return
+  end
+  table.insert(techs, entry.tech)
+  for _, ingredient in pairs(prototypes.recipe[entry.recipe].ingredients) do
+    supply_chain(ingredient.name, seen, techs)
+  end
+end
+
 local function build()
   entries, by_tech, by_recipe, sale_knowledge, sources, bundles = {}, {}, {}, {}, {}, {}
 
@@ -191,7 +233,26 @@ local function build()
   for _, bundle in pairs(overrides.bundles) do
     add_bundle(bundle.id, { "cm.bundle-" .. bundle.id }, nil, bundle.discount, bundle.techs)
   end
-  if settings.startup["cm-auto-bundles"].value then
+  find_makers()
+  for _, product in pairs(overrides.product_lines) do
+    local prototype = prototypes.item[product] or prototypes.fluid[product]
+    if prototype and makers[product] then
+      local techs = {}
+      supply_chain(product, {}, techs)
+      local before = #bundles
+      add_bundle(
+        "line-" .. product,
+        { "cm.product-line", prototype.localised_name },
+        (prototypes.item[product] and "item/" or "fluid/") .. product,
+        overrides.product_line_discount,
+        techs
+      )
+      if #bundles > before then
+        bundles[#bundles].product = product
+      end
+    end
+  end
+  if startup.get("cm-auto-bundles") then
     for name, tech in pairs(prototypes.technology) do
       if not name:find("^cm%-") then
         local techs = {}
@@ -224,6 +285,75 @@ function catalog.entries()
   return entries
 end
 
+---@class cm.Input
+---@field name string
+---@field share number its part of the value of the materials
+---@field per_unit number how many go into one unit of the product
+
+---@type table<string, cm.Input[]>
+local inputs_of = {}
+---@type table<string, string[]>?
+local consumers_of = nil
+
+-- The item ingredients of the recipe that makes `item`, each with its share of their total value.
+---@param item string
+---@return cm.Input[]
+function catalog.inputs(item)
+  ensure()
+  local cached = inputs_of[item]
+  if cached then
+    return cached
+  end
+  local list = {}
+  local entry = makers[item]
+  local recipe = entry and prototypes.recipe[entry.recipe]
+  ---@type number
+  local total = 0
+  ---@type number
+  local made = 0
+  for _, product in pairs(recipe and recipe.products or {}) do
+    if product.name == item then
+      made = made + (product.amount or ((product.amount_min or 0) + (product.amount_max or 0)) / 2)
+    end
+  end
+  for _, ingredient in pairs(recipe and recipe.ingredients or {}) do
+    local value = ingredient.type == "item" and prices.base(ingredient.name)
+    if value then
+      table.insert(list, {
+        name = ingredient.name,
+        share = value * ingredient.amount,
+        per_unit = made > 0 and ingredient.amount / made or ingredient.amount,
+      })
+      total = total + value * ingredient.amount
+    end
+  end
+  for _, input in pairs(list) do
+    input.share = input.share / total
+  end
+  inputs_of[item] = list
+  return list
+end
+
+-- Items whose recipe uses `item` as an ingredient.
+---@param item string
+---@return string[]
+function catalog.consumers(item)
+  ensure()
+  if not consumers_of then
+    consumers_of = {}
+    for product in pairs(makers) do
+      for _, input in pairs(catalog.inputs(product)) do
+        consumers_of[input.name] = consumers_of[input.name] or {}
+        table.insert(consumers_of[input.name], product)
+      end
+    end
+    for _, list in pairs(consumers_of) do
+      table.sort(list)
+    end
+  end
+  return consumers_of[item] or {}
+end
+
 function catalog.bundles()
   ensure()
   return bundles
@@ -233,6 +363,14 @@ end
 function catalog.by_tech(tech)
   ensure()
   return by_tech[tech]
+end
+
+-- The catalog entry that enables a recipe (a recipe or process knowledge), if any.
+---@param recipe string
+---@return cm.Entry?
+function catalog.by_recipe(recipe)
+  ensure()
+  return by_recipe[recipe]
 end
 
 ---@return cm.Bundle?
@@ -331,6 +469,67 @@ function catalog.bundle_price(bundle, owns)
   return math.floor(total * (100 - bundle.discount) / 100)
 end
 
+-- What the raw materials consumed by making one `item` are worth, following the same recipes as
+-- its production line.
+---@param item string
+---@param seen? table<string, boolean>
+---@return number
+function catalog.raw_cost(item, seen)
+  ensure()
+  seen = seen or {}
+  local entry = makers[item]
+  if not entry or seen[item] then
+    return prices.base(item) or 0
+  end
+  seen[item] = true
+  local recipe = prototypes.recipe[entry.recipe]
+  if not recipe then
+    return prices.base(item) or 0
+  end
+  ---@type number
+  local made = 0
+  for _, product in pairs(recipe.products) do
+    if product.name == item then
+      made = made + (product.amount or ((product.amount_min or 0) + (product.amount_max or 0)) / 2)
+    end
+  end
+  ---@type number
+  local cost = 0
+  for _, ingredient in pairs(recipe.ingredients) do
+    cost = cost + catalog.raw_cost(ingredient.name, seen) * ingredient.amount
+  end
+  seen[item] = nil
+  return made > 0 and cost / made or prices.base(item) or 0
+end
+
+-- Every manufactured item with its value, raw-material cost and the recipe that makes it.
+---@return { item: string, value: number, raw: number, entry: cm.Entry, seconds: number }[]
+function catalog.margins()
+  ensure()
+  local list = {}
+  for item, entry in pairs(makers) do
+    local value = prices.base(item)
+    local recipe = prototypes.recipe[entry.recipe]
+    if value and recipe then
+      ---@type number
+      local made = 0
+      for _, product in pairs(recipe.products) do
+        if product.name == item then
+          made = made + (product.amount or 1)
+        end
+      end
+      table.insert(list, {
+        item = item,
+        value = value,
+        raw = catalog.raw_cost(item),
+        entry = entry,
+        seconds = recipe.energy / math.max(1, made),
+      })
+    end
+  end
+  return list
+end
+
 -- Phase 1 saves recorded knowledge under hand-written ids that the generated catalog replaced.
 local LEGACY_KNOWLEDGE = {
   ["iron-ore-mining"] = "extract-iron-ore",
@@ -358,7 +557,10 @@ function catalog.reapply(force, w)
       if level > tech.level then
         tech.level = level
       end
-    elseif w.owned[entry.kind] and w.owned[entry.kind][entry.id] then
+    elseif
+      (w.owned[entry.kind] and w.owned[entry.kind][entry.id])
+      or (w.licensed and w.licensed[entry.tech])
+    then
       tech.researched = true
     end
   end

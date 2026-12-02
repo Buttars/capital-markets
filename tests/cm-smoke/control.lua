@@ -105,3 +105,106 @@ script.on_nth_tick(240, function(event)
     fail("infinite upgrade price did not rise with level")
   end
 end)
+
+-- Build vs buy: with the gear recipe bought, a gear's materials are two iron plates at the import
+-- price. (Space Age's casting is cheaper, but the team can't craft it.)
+script.on_nth_tick(300, function(event)
+  if event.tick ~= 300 then
+    return
+  end
+  remote.call("cm_debug", "buy", "player", "cm-recipe-iron-gear-wheel")
+  local build = remote.call("cm_debug", "build_cost", "iron-gear-wheel", "player")
+  local plate = remote.call("cm_debug", "buy_price", "iron-plate")
+  if not build or not plate then
+    return fail("no build cost for gears")
+  end
+  log(
+    ("CM-TEST build vs buy: gear %.2f (materials %.2f + manufacturing %.2f) via %s, plate %d"):format(
+      build.per_unit,
+      build.materials,
+      build.manufacturing,
+      build.recipe,
+      plate
+    )
+  )
+  if build.recipe ~= "iron-gear-wheel" or math.abs(build.materials - 2 * plate) > 0.01 then
+    fail("gear materials should be two iron plates")
+  end
+  -- A gear takes half a second to craft.
+  local time_value = settings.global["cm-time-value"].value
+  if math.abs(build.manufacturing - 0.5 * time_value) > 0.01 then
+    fail("gear manufacturing should be half a second of crafting time")
+  end
+  if math.abs(build.per_unit - build.materials - build.manufacturing) > 0.01 then
+    fail("the build cost should be materials plus manufacturing")
+  end
+end)
+
+-- Events: a forced glut pulls the price toward a lower equilibrium. After the stress trade every
+-- price sits a little below normal and would otherwise drift up, so falling shows the event works.
+local EVENT_ITEM = "stone-brick"
+
+script.on_nth_tick(360, function(event)
+  if event.tick ~= 360 then
+    return
+  end
+  storage.event_multiplier = remote.call("cm_debug", "start_event", EVENT_ITEM, "glut")
+  storage.event_price = remote.call("cm_debug", "price", EVENT_ITEM)
+end)
+
+-- Charts render onto a hidden surface through a camera; headless can't see them, but can check
+-- that drawing iron plate's history creates objects and that the surface stays off the map.
+script.on_nth_tick(480, function(event)
+  if event.tick ~= 480 then
+    return
+  end
+  local result = remote.call("cm_debug", "chart", "iron-plate", "player")
+  log(
+    ("CM-TEST chart: %s objects drawn, surface hidden %s"):format(
+      result and result.drawn or "?",
+      tostring(result and result.hidden)
+    )
+  )
+  if not result or result.drawn < 10 then
+    fail("drawing a chart should create its line, band, grid and labels")
+  end
+  if not result or not result.hidden then
+    fail("the chart surface should be hidden from the player's force")
+  end
+end)
+
+-- Production lines: the electronic circuit line holds its whole supply chain, and circuits are worth
+-- more than the raw materials they use.
+script.on_nth_tick(540, function(event)
+  if event.tick ~= 540 then
+    return
+  end
+  local line = remote.call("cm_debug", "production_line", "electronic-circuit")
+  if not line then
+    return fail("no electronic circuit production line")
+  end
+  local needed = {
+    "cm-knowledge-extract-iron-ore",
+    "cm-knowledge-extract-copper-ore",
+    "cm-knowledge-process-iron-plate",
+    "cm-knowledge-process-copper-plate",
+    "cm-recipe-copper-cable",
+    "cm-recipe-electronic-circuit",
+  }
+  log(
+    ("CM-TEST production line: electronic circuits, %d parts, worth %.2f against %.2f of raw materials"):format(
+      line.count,
+      line.value or 0,
+      line.raw or 0
+    )
+  )
+  for _, tech in pairs(needed) do
+    if not line.techs[tech] then
+      fail("the electronic circuit line is missing " .. tech)
+    end
+  end
+  if (line.value or 0) <= (line.raw or 0) then
+    fail("circuits should be worth more than their raw materials")
+  end
+end)
+

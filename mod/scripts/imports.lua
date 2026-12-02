@@ -1,5 +1,9 @@
 local credits = require("scripts.credits")
+local events = require("scripts.events")
 local market = require("scripts.market")
+local markets = require("scripts.markets")
+local places = require("scripts.places")
+local overrides = require("shared.overrides")
 local starter_post = require("scripts.starter_post")
 local terminals = require("scripts.terminals")
 local wallet = require("scripts.wallet")
@@ -57,28 +61,58 @@ function imports.buy_at_post(player, item, count)
     return false, { "cm.order-bad-quantity", imports.MAX_QUANTITY }
   end
   count = math.floor(count) --[[@as integer]]
-  local quote = item and market.quote_buy(item, count, true)
+  if item and events.embargoed(item) then
+    return false, { "cm.embargoed", markets.icon(item) }
+  end
+  if item and markets.available(item, false) < count then
+    return false, { "cm.market-short", markets.available(item, false) }
+  end
+  local w = wallet.get(player.force --[[@as LuaForce]])
+  local quote = item and market.quote_buy(item, count, true, w)
   if not item or not quote then
     return false, { "cm.order-not-for-sale" }
   end
-  local w = wallet.get(player.force --[[@as LuaForce]])
-  if w.balance < quote then
+  if wallet.spendable(w) < quote then
     return false, { "cm.cannot-afford" }
   end
-  local inserted = player.insert({ name = item, count = count, quality = "normal" })
+  local name, quality = markets.split(item)
+  local inserted = player.insert({ name = name, count = count, quality = quality })
   if inserted == 0 then
     return false, { "cm.order-inventory-full" }
   end
-  local cost = market.buy(item, inserted, true)
+  local cost = market.buy(item, inserted, true, w)
   wallet.debit(w, cost)
   return true,
     {
       "cm.post-bought",
       player.name,
       inserted,
-      "[item=" .. item .. "]",
+      markets.icon(item),
       credits.text(cost),
     }
+end
+
+-- Sends goods already paid for to an import terminal, arriving after the delivery delay.
+---@param wallet_id string
+---@param unit integer
+---@param item string
+---@param count integer
+---@param paid integer
+function imports.ship(wallet_id, unit, item, count, paid)
+  local destination = terminals.get(unit)
+  local express = destination ~= nil and destination.kind == terminals.EXPRESS
+  local id = storage.cm.next_id.delivery or 1
+  storage.cm.next_id.delivery = id + 1
+  deliveries()[id] = {
+    id = id,
+    wallet_id = wallet_id,
+    unit = unit,
+    item = item,
+    remaining = count,
+    count = count,
+    paid = paid,
+    due_tick = express and game.tick or game.tick + imports.delay_ticks(count),
+  }
 end
 
 -- Paid in full when placed. Returns a message for the player on failure.
@@ -89,46 +123,63 @@ end
 ---@return boolean ok
 ---@return LocalisedString? message
 function imports.place(player, item, count, unit)
-  local w = wallet.get(player.force --[[@as LuaForce]])
   if unit == imports.POST then
     return imports.buy_at_post(player, item, count)
   end
+  return imports.order(player.force --[[@as LuaForce]], player.name, item, count, unit)
+end
+
+-- An order to an import terminal for `force`; `who` names the buyer in the message.
+---@param force LuaForce
+---@param who string
+---@param item string?
+---@param count number?
+---@param unit integer?
+---@return boolean ok
+---@return LocalisedString? message
+function imports.order(force, who, item, count, unit)
+  local w = wallet.get(force)
   local terminal = terminals.get(unit)
   if
     not terminal
-    or terminal.kind ~= terminals.IMPORT
-    or terminal.wallet_id ~= wallet.id(player.force --[[@as LuaForce]])
+    or not terminals.receives(terminal.kind)
+    or terminal.wallet_id ~= wallet.id(force)
   then
     return false, { "cm.order-no-terminal" }
+  end
+  if terminal.market_id == places.GLOBAL and not places.global_access(w) then
+    return false, { "cm.global-locked", places.global_threshold() }
+  end
+  -- The goods are bought on the market the destination terminal trades on.
+  if item then
+    local name, quality = markets.split(item)
+    item = markets.key(name, quality, terminal.market_id)
   end
   if not count or count < 1 or count > imports.MAX_QUANTITY then
     return false, { "cm.order-bad-quantity", imports.MAX_QUANTITY }
   end
   count = math.floor(count) --[[@as integer]]
-  local quote = item and market.quote_buy(item, count, false)
+  if item and events.embargoed(item) then
+    return false, { "cm.embargoed", markets.icon(item) }
+  end
+  if item and markets.available(item, false) < count then
+    return false, { "cm.market-short", markets.available(item, false) }
+  end
+  local quote = item and market.quote_buy(item, count, false, w)
   if not item or not quote then
     return false, { "cm.order-not-for-sale" }
   end
-  if w.balance < quote then
+  -- The express terminal's surcharge, for skipping the delivery delay.
+  local surcharge = terminal.kind == terminals.EXPRESS and overrides.experimental.express_surcharge
+    or 0
+  if wallet.spendable(w) < math.ceil(quote * (1 + surcharge)) then
     return false, { "cm.cannot-afford" }
   end
-  local paid = market.buy(item, count, false)
+  local paid = market.buy(item, count, false, w)
+  paid = paid + math.ceil(paid * surcharge)
   wallet.debit(w, paid)
-
-  local id = storage.cm.next_id.delivery or 1
-  storage.cm.next_id.delivery = id + 1
-  deliveries()[id] = {
-    id = id,
-    wallet_id = terminal.wallet_id,
-    unit = terminal.entity.unit_number --[[@as integer]],
-    item = item,
-    remaining = count,
-    count = count,
-    paid = paid,
-    due_tick = game.tick + imports.delay_ticks(count),
-  }
-  return true,
-    { "cm.order-placed", player.name, count, "[item=" .. item .. "]", credits.text(paid) }
+  imports.ship(terminal.wallet_id, terminal.entity.unit_number --[[@as integer]], item, count, paid)
+  return true, { "cm.order-placed", who, count, markets.icon(item), credits.text(paid) }
 end
 
 -- A terminal that's gone gets the undelivered part refunded; a full one keeps the rest waiting.
@@ -147,18 +198,19 @@ function imports.process()
           force.print({
             "cm.order-refunded",
             delivery.remaining,
-            "[item=" .. delivery.item .. "]",
+            markets.icon(delivery.item),
             credits.text(refund),
           })
         end
         deliveries()[id] = nil
       else
         local inventory = terminal.entity.get_inventory(defines.inventory.chest) --[[@as LuaInventory]]
+        local name, quality = markets.split(delivery.item)
         local inserted =
-          inventory.insert({ name = delivery.item, count = delivery.remaining, quality = "normal" })
+          inventory.insert({ name = name, count = delivery.remaining, quality = quality })
         delivery.remaining = delivery.remaining - inserted
         if inserted > 0 then
-          terminals.flying_text(terminal, { "", "+", inserted, " [item=" .. delivery.item .. "]" })
+          terminals.flying_text(terminal, { "", "+", inserted, " ", markets.icon(delivery.item) })
         end
         if delivery.remaining == 0 then
           deliveries()[id] = nil
