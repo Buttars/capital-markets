@@ -4,6 +4,7 @@
 local coins = require("scripts.coins")
 local contracts = require("scripts.contracts")
 local credits = require("scripts.credits")
+local finance = require("scripts.finance")
 local loan = require("scripts.loan")
 local market = require("scripts.market")
 local orders = require("scripts.orders")
@@ -158,6 +159,10 @@ local function process(terminal)
     end
     return
   end
+  -- Pledged stock backs a collateral loan and stays put.
+  if terminal.pledged then
+    return
+  end
   local inventory = terminal.entity.get_inventory(defines.inventory.chest) --[[@as LuaInventory]]
   ---@type number
   local earned = 0
@@ -178,6 +183,14 @@ local function process(terminal)
       inventory.remove({ name = content.name, count = taken, quality = content.quality })
     end
   end
+  -- Open shorts on this market are covered next.
+  for _, content in pairs(inventory.get_contents()) do
+    local key = markets.key(content.name, content.quality, terminal.market_id)
+    local taken = finance.cover(w, key, content.count)
+    if taken > 0 then
+      inventory.remove({ name = content.name, count = taken, quality = content.quality })
+    end
+  end
   -- A contract dock only ever delivers to contracts.
   if terminal.kind == terminals.DOCK then
     return
@@ -190,14 +203,14 @@ local function process(terminal)
     local price = item and market.sell_price(key, w)
     if
       item
-      and not rule.held
+      and (not rule.held or rule.circuit_keep)
       and price
       and price > 0
       and price >= (rule.min_price or 0)
       and market.can_sell(w, item)
     then
       local available = inventory.get_item_count({ name = item, quality = quality })
-        - (rule.keep or 0)
+        - (rule.circuit_keep or rule.keep or 0)
       if rule.limit then
         available = math.min(available, rule.limit - rule.sold)
       end
@@ -228,12 +241,14 @@ end
 ---@param terminal cm.Terminal
 ---@param item string
 ---@param quality string
+---@param forced? boolean a margin call selling pledged stock
 ---@return integer sold
 ---@return integer earned
-function exports.sell_once(terminal, item, quality)
+function exports.sell_once(terminal, item, quality, forced)
   local w = storage.cm.wallets[terminal.wallet_id]
   if
     not terminal.entity.valid
+    or (terminal.pledged and not forced)
     or not market.can_sell(w, item)
     or (terminal.market_id == places.GLOBAL and not places.global_access(w))
   then
@@ -243,7 +258,8 @@ function exports.sell_once(terminal, item, quality)
   local held = inventory.get_item_count({ name = item, quality = quality })
   local normal = markets.normal_value(markets.key(item, quality, terminal.market_id)) or 0
   local share = settings.global["cm-export-default-minimum"].value / 100 --[[@as number]]
-  local floor = math.floor(normal * share)
+  -- A margin call sells at whatever the market pays.
+  local floor = forced and 0 or math.floor(normal * share)
   if held == 0 then
     return 0, 0
   end

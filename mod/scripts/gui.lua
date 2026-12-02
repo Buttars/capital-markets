@@ -1,4 +1,6 @@
+local auctions = require("scripts.auctions")
 local bank = require("scripts.bank")
+local collateral = require("scripts.collateral")
 local coins = require("scripts.coins")
 local contracts = require("scripts.contracts")
 local places = require("scripts.places")
@@ -11,6 +13,8 @@ local imports = require("scripts.imports")
 local licenses = require("scripts.licenses")
 local loan = require("scripts.loan")
 local exports = require("scripts.exports")
+local finance = require("scripts.finance")
+local houses = require("scripts.houses")
 local markets = require("scripts.markets")
 local market = require("scripts.market")
 local prices = require("scripts.prices")
@@ -30,10 +34,36 @@ local WINDOW = "cm_market"
 local POST_PANEL = "cm_post_panel"
 -- Term loan offers, as percents of the most the bank will lend.
 local TERM_LOAN_SHARES = { 25, 50, 100 }
+-- Forward terms on offer, in minutes.
+---@type integer[]
+local FORWARD_TERMS = { 10, 30, 60 }
+
+-- The forward form's choices: side, market key on the chosen market, quantity and term.
+---@param tab LuaGuiElement the Contracts tab
+---@param market_id string? the market filter's choice
+---@return "sell"|"buy" side
+---@return string? key
+---@return number quantity
+---@return integer minutes
+local function forward_input(tab, market_id)
+  local form = tab.forward
+  local picked = gui_util.picked_key(form.item)
+  local key
+  if picked then
+    local name, quality = markets.split(picked)
+    key = markets.key(name, quality, market_id or places.HOME)
+  end
+  return form.side.selected_index == 2 and "buy" or "sell",
+    key,
+    tonumber(form.quantity.text) or 0,
+    FORWARD_TERMS[form.term.selected_index] or 10
+end
+
 -- The Catalog tab's subtabs, in order. Each is also the name of its content element.
 local CATALOG_SECTIONS = { "bundles", "lines", "knowledge", "recipes", "upgrades" }
 
-local TABS = { catalog = 1, prices = 2, orders = 3, exports = 4, contracts = 5, bank = 6 }
+local TABS =
+  { catalog = 1, prices = 2, orders = 3, exports = 4, contracts = 5, bank = 6, invest = 7 }
 
 local spaced = gui_util.spaced
 local add_icon = gui_util.add_icon
@@ -260,11 +290,18 @@ end
 
 ---@param tabs LuaGuiElement
 ---@return LuaGuiElement content
-local function add_tab(tabs, name, caption)
+---@param scroll? boolean for tall tabs: content in a scroll pane, which can't space its children
+local function add_tab(tabs, name, caption, scroll)
   local tab = tabs.add({ type = "tab", name = name .. "_tab", caption = caption })
-  local content = tabs.add({ type = "flow", name = name, direction = "vertical" })
+  local content
+  if scroll then
+    content = tabs.add({ type = "scroll-pane", name = name, horizontal_scroll_policy = "never" })
+    content.style.maximal_height = 600
+  else
+    content = tabs.add({ type = "flow", name = name, direction = "vertical" })
+    content.style.vertical_spacing = 8
+  end
   content.style.padding = 12
-  content.style.vertical_spacing = 8
   tabs.add_tab(tab, content)
   return content
 end
@@ -630,7 +667,7 @@ local function build_contracts_tab(tab)
     selected_index = 1,
     tags = { cm_action = "contract-filter", markets = {} },
   })
-  local kinds = { "supply", "bulk", "interplanetary" }
+  local kinds = { "supply", "bulk", "interplanetary", "courier" }
   local kind_items = { { "cm.all-kinds" } }
   for _, kind in ipairs(kinds) do
     table.insert(kind_items, { "cm.contract-" .. kind })
@@ -665,6 +702,58 @@ local function build_contracts_tab(tab)
   local mine = tab.add({ type = "scroll-pane", name = "mine" })
   mine.style.maximal_height = 180
 
+  tab.add({ type = "line" })
+  tab.add({ type = "label", caption = { "cm.forward-title" }, style = "caption_label" })
+  local form = tab.add({ type = "flow", name = "forward", direction = "horizontal" })
+  form.style.vertical_align = "center"
+  form.style.horizontal_spacing = 8
+  form.add({
+    type = "drop-down",
+    name = "side",
+    items = { { "cm.forward-sell" }, { "cm.forward-buy" } },
+    selected_index = 1,
+    tags = { cm_action = "order-input" },
+  })
+  form.add({
+    type = "choose-elem-button",
+    name = "item",
+    elem_type = gui_util.item_picker(),
+    elem_filters = { { filter = "hidden", invert = true } },
+    tags = { cm_action = "order-input" },
+  })
+  local quantity = form.add({
+    type = "textfield",
+    name = "quantity",
+    numeric = true,
+    allow_decimal = false,
+    allow_negative = false,
+    tags = { cm_action = "order-input" },
+  })
+  quantity.style.width = 80
+  local terms = {}
+  for _, minutes in ipairs(FORWARD_TERMS) do
+    table.insert(terms, { "cm.bond-term", minutes })
+  end
+  form.add({
+    type = "drop-down",
+    name = "term",
+    items = terms,
+    selected_index = 2,
+    tags = { cm_action = "order-input" },
+  })
+  form.add({
+    type = "button",
+    caption = { "cm.forward-write" },
+    tags = { cm_action = "write-forward" },
+  })
+  local quote = tab.add({ type = "label", name = "forward_quote" })
+  quote.style.single_line = false
+  quote.style.maximal_width = 560
+
+  tab.add({ type = "line" })
+  tab.add({ type = "label", caption = { "cm.auctions-title" }, style = "caption_label" })
+  local auction_list = tab.add({ type = "scroll-pane", name = "auction_list" })
+  auction_list.style.maximal_height = 160
 end
 
 ---@param parent LuaGuiElement
@@ -749,6 +838,10 @@ local function refresh_contracts_tab(tab, w, wallet_id)
       if contract.origin then
         where = { "cm.contract-route", places.label(contract.origin), where }
       end
+      local house = contract.house and houses.get(contract.house)
+      if house then
+        where = { "", where, " · ", { "cm.house-" .. house.personality } }
+      end
       local row = contract_row(tab.open, {
         "cm.contract-offer",
         { "", { "cm.contract-" .. contract.kind }, " (", where, ")" },
@@ -773,19 +866,259 @@ local function refresh_contracts_tab(tab, w, wallet_id)
   end
   tab.mine.clear()
   for _, contract in ipairs(mine) do
-    contract_row(tab.mine, {
-      "cm.contract-progress",
-      contract.delivered,
-      contract.quantity,
-      markets.icon(contract.item),
-      credits.text(contract.reward),
-      gui_util.duration(math.floor((contract.deadline or game.tick) - game.tick)),
-    }, contract.item)
+    local left = gui_util.duration(math.floor((contract.deadline or game.tick) - game.tick))
+    if contract.kind == "forward-sell" or contract.kind == "forward-buy" then
+      contract_row(tab.mine, {
+        "cm.forward-line",
+        { "cm." .. contract.kind },
+        contract.quantity,
+        markets.icon(contract.item),
+        credits.text(contract.price or 0),
+        left,
+        contract.delivered,
+      }, contract.item)
+    else
+      contract_row(tab.mine, {
+        "cm.contract-progress",
+        contract.delivered,
+        contract.quantity,
+        markets.icon(contract.item),
+        credits.text(contract.reward),
+        left,
+      }, contract.item)
+    end
   end
   if #mine == 0 then
     contract_row(tab.mine, { "cm.contracts-none" })
   end
 
+  tab.auction_list.clear()
+  for _, lot in ipairs(auctions.list()) do
+    local leading = lot.bidder == wallet_id
+    local row = contract_row(tab.auction_list, {
+      "cm.auction-line",
+      lot.quantity,
+      markets.icon(lot.key),
+      places.label(markets.market_of(lot.key)),
+      credits.text(lot.bid),
+      leading and { "cm.auction-you" }
+        or (lot.bidder and { "cm.auction-team" } or { "cm.auction-npc" }),
+      gui_util.duration(lot.ends - game.tick),
+      credits.text(math.floor(lot.value)),
+    }, lot.key)
+    local bid = auctions.next_bid(lot)
+    local button = row.add({
+      type = "button",
+      caption = { "cm.auction-bid", credits.text(bid) },
+      tags = { cm_action = "auction-bid", id = lot.id },
+    })
+    button.enabled = not leading and wallet.spendable(w) >= bid
+  end
+  if #auctions.list() == 0 then
+    contract_row(tab.auction_list, { "cm.auctions-none" })
+  end
+
+  local side, key, quantity, minutes = forward_input(tab, market_id)
+  local price = key and (side == "sell" and market.sell_price(key, w) or market.buy_price(key, w))
+  local margin = settings.global["cm-forward-margin"].value / 100 --[[@as number]]
+  tab.forward_quote.caption = (price and quantity > 0)
+      and {
+        "cm.forward-quote",
+        credits.text(price),
+        credits.text(math.ceil(price * quantity * margin)),
+        places.label(market_id or places.HOME),
+        minutes,
+      }
+    or { "cm.forward-hint" }
+end
+
+---@param tab LuaGuiElement
+local function build_invest_tab(tab)
+  local hint = tab.add({ type = "label", caption = { "cm.invest-hint" } })
+  hint.style.single_line = false
+  hint.style.maximal_width = 520
+  tab.add({ type = "label", caption = { "cm.savings-title" }, style = "caption_label" })
+  tab.add({ type = "label", name = "savings" })
+
+  tab.add({ type = "line" })
+  tab.add({ type = "label", caption = { "cm.bonds-title" }, style = "caption_label" })
+  local row = tab.add({ type = "flow", name = "bond_form", direction = "horizontal" })
+  row.style.vertical_align = "center"
+  row.style.horizontal_spacing = 8
+  local amount = row.add({
+    type = "textfield",
+    name = "amount",
+    numeric = true,
+    allow_decimal = false,
+    allow_negative = false,
+    tags = { cm_action = "order-input" },
+  })
+  amount.style.width = 100
+  local terms = {}
+  for _, minutes in ipairs(finance.BOND_TERMS) do
+    table.insert(terms, { "cm.bond-term", minutes })
+  end
+  row.add({
+    type = "drop-down",
+    name = "term",
+    items = terms,
+    selected_index = 2,
+    tags = { cm_action = "order-input" },
+  })
+  row.add({ type = "button", caption = { "cm.bond-buy" }, tags = { cm_action = "buy-bond" } })
+  tab.add({ type = "label", name = "bond_quote" })
+  tab.add({ type = "flow", name = "bond_list", direction = "vertical" })
+
+  tab.add({ type = "line" })
+  tab.add({ type = "label", caption = { "cm.shorts-title" }, style = "caption_label" })
+  local form = tab.add({ type = "flow", name = "short_form", direction = "horizontal" })
+  form.style.vertical_align = "center"
+  form.style.horizontal_spacing = 8
+  form.add({
+    type = "choose-elem-button",
+    name = "item",
+    elem_type = gui_util.item_picker(),
+    elem_filters = { { filter = "hidden", invert = true } },
+    tags = { cm_action = "order-input" },
+  })
+  local quantity = form.add({
+    type = "textfield",
+    name = "quantity",
+    numeric = true,
+    allow_decimal = false,
+    allow_negative = false,
+    tags = { cm_action = "order-input" },
+  })
+  quantity.style.width = 80
+  form.add({ type = "button", caption = { "cm.short-sell" }, tags = { cm_action = "sell-short" } })
+  local quote = tab.add({ type = "label", name = "short_quote" })
+  quote.style.single_line = false
+  quote.style.maximal_width = 520
+  tab.add({ type = "flow", name = "short_list", direction = "vertical" })
+
+  tab.add({ type = "line" })
+  tab.add({ type = "label", caption = { "cm.houses-title" }, style = "caption_label" })
+  local about = tab.add({ type = "label", caption = { "cm.houses-hint" } })
+  about.style.single_line = false
+  about.style.maximal_width = 520
+  tab.add({ type = "flow", name = "house_list", direction = "vertical" })
+end
+
+---@param tab LuaGuiElement
+---@param wallet_id string
+local function refresh_houses(tab, w, wallet_id)
+  tab.house_list.clear()
+  for _, house in ipairs(houses.list()) do
+    local line = tab.house_list.add({ type = "flow", direction = "horizontal" })
+    line.style.vertical_align = "center"
+    line.style.horizontal_spacing = 8
+    local owned = house.owners[wallet_id] or 0
+    local label = line.add({
+      type = "label",
+      caption = {
+        "cm.house-line",
+        { "cm.house-" .. house.personality },
+        credits.text(math.floor(houses.share_price(house))),
+        owned,
+        houses.float(house),
+        credits.text(house.last_dividend),
+        houses.majority(house) == wallet_id and { "cm.house-majority" } or "",
+      },
+    })
+    label.style.single_line = false
+    label.style.maximal_width = 380
+    local buy = line.add({
+      type = "button",
+      caption = { "cm.house-buy" },
+      tags = { cm_action = "house-buy", id = house.id },
+    })
+    buy.enabled = houses.float(house) > 0 and wallet.spendable(w) >= houses.share_price(house) * 10
+    local sell = line.add({
+      type = "button",
+      caption = { "cm.house-sell" },
+      tags = { cm_action = "house-sell", id = house.id },
+    })
+    sell.enabled = owned > 0
+  end
+end
+
+---@param tab LuaGuiElement
+local function refresh_invest_tab(tab, w, wallet_id)
+  refresh_houses(tab, w, wallet_id)
+  local short_key = gui_util.picked_key(tab.short_form.item)
+  local short_count = tonumber(tab.short_form.quantity.text) or 0
+  local short_price = short_key and market.sell_price(short_key, w)
+  local margin = settings.global["cm-short-margin"].value --[[@as integer]]
+  tab.short_quote.caption = (short_key and short_price and short_count > 0)
+      and {
+        "cm.short-quote",
+        short_count,
+        markets.icon(short_key),
+        credits.text(short_price),
+        credits.text(math.ceil(short_price * short_count * margin / 100)),
+      }
+    or { "cm.short-hint", margin }
+  tab.short_list.clear()
+  for _, short in ipairs(finance.shorts(w)) do
+    local cost = finance.buyback_cost(w, short) or 0
+    local profit = math.floor(short.collateral - cost - short.collateral * margin / (100 + margin))
+    local line = tab.short_list.add({ type = "flow", direction = "horizontal" })
+    line.style.vertical_align = "center"
+    line.style.horizontal_spacing = 8
+    local label = line.add({
+      type = "label",
+      caption = {
+        "cm.short-line",
+        short.quantity,
+        markets.icon(short.key),
+        credits.text(cost),
+        (profit >= 0 and "+" or "") .. credits.format(profit),
+        short.call and { "cm.collateral-called", gui_util.duration(short.call - game.tick) } or "",
+      },
+    })
+    label.style.font_color = short.call and { 1, 0.5, 0.45 }
+      or (profit >= 0 and { 0.45, 1, 0.45 } or gui_util.WHITE)
+    line.add({
+      type = "button",
+      caption = { "cm.short-close" },
+      tags = { cm_action = "close-short", id = short.id },
+    })
+  end
+  tab.savings.caption = {
+    "cm.savings-status",
+    string.format("%.2f", finance.savings_rate()),
+    credits.text(w.savings_earned or 0),
+  }
+  local amount = tonumber(tab.bond_form.amount.text) or 0
+  local minutes = finance.term(tab.bond_form.term.selected_index)
+  tab.bond_quote.caption = amount > 0
+      and {
+        "cm.bond-quote",
+        credits.text(finance.bond_payout(amount, minutes)),
+        string.format("%.2f", finance.bond_rate(minutes)),
+        settings.global["cm-bond-penalty"].value --[[@as integer]],
+      }
+    or ""
+  tab.bond_list.clear()
+  for _, bond in ipairs(finance.bonds(w)) do
+    local line = tab.bond_list.add({ type = "flow", direction = "horizontal" })
+    line.style.vertical_align = "center"
+    line.style.horizontal_spacing = 8
+    line.add({
+      type = "label",
+      caption = {
+        "cm.bond-line",
+        credits.text(bond.principal),
+        credits.text(bond.payout),
+        gui_util.duration(bond.matures - game.tick),
+      },
+    })
+    line.add({
+      type = "button",
+      caption = { "cm.bond-redeem" },
+      tags = { cm_action = "redeem-bond", id = bond.id },
+    })
+  end
 end
 
 ---@param tab LuaGuiElement
@@ -867,6 +1200,35 @@ local function build_bank_tab(tab, w)
     tags = { cm_action = "pay-overdue" },
   })
 
+  tab.add({ type = "label", caption = { "cm.collateral-title" }, style = "caption_label" })
+  local pledge = tab.add({ type = "flow", name = "pledge", direction = "horizontal" })
+  pledge.style.vertical_align = "center"
+  pledge.style.horizontal_spacing = 8
+  local choice = pledge.add({
+    type = "drop-down",
+    name = "terminal",
+    tags = { cm_action = "order-input", units = {} },
+  })
+  choice.style.width = 200
+  local amount = pledge.add({
+    type = "textfield",
+    name = "amount",
+    numeric = true,
+    allow_decimal = false,
+    allow_negative = false,
+    tags = { cm_action = "order-input" },
+  })
+  amount.style.width = 100
+  pledge.add({
+    type = "button",
+    caption = { "cm.collateral-borrow" },
+    tags = { cm_action = "collateral-borrow" },
+  })
+  local quote = tab.add({ type = "label", name = "collateral_quote" })
+  quote.style.single_line = false
+  quote.style.maximal_width = 520
+  tab.add({ type = "flow", name = "collateral_list", direction = "vertical" })
+
   if coins.enabled() then
     tab.add({ type = "label", caption = { "cm.coins-title" }, style = "caption_label" })
     local row = tab.add({ type = "flow", name = "coins", direction = "horizontal" })
@@ -889,7 +1251,7 @@ local function build_bank_tab(tab, w)
 end
 
 ---@param tab LuaGuiElement
-local function refresh_bank_tab(tab, w)
+local function refresh_bank_tab(tab, w, wallet_id)
   local active = loan.active(w)
   local rate = loan.hourly_rate()
   if active then
@@ -954,6 +1316,45 @@ local function refresh_bank_tab(tab, w)
     line.style.font_color = term.overdue > 0 and { 1, 0.5, 0.45 } or gui_util.WHITE
   end
   tab.pay_overdue.visible = (w.overdue or 0) > 0
+
+  local sellers = {}
+  for _, terminal in ipairs(terminals.list_role(wallet_id, "sells")) do
+    if not terminal.pledged then
+      table.insert(sellers, terminal)
+    end
+  end
+  local unit = sync_dropdown(tab.pledge.terminal, terminal_options(sellers), "order-input")
+  local terminal = terminals.get(unit or 0)
+  tab.collateral_quote.caption = terminal
+      and {
+        "cm.collateral-quote",
+        credits.text(collateral.value(terminal, w)),
+        credits.text(collateral.limit(terminal, w)),
+        string.format("%.1f", bank.rate(w) / 2),
+        settings.global["cm-margin-limit"].value --[[@as integer]],
+      }
+    or { "cm.collateral-none" }
+  tab.collateral_list.clear()
+  for _, l in ipairs(collateral.loans(w)) do
+    local line = tab.collateral_list.add({ type = "flow", direction = "horizontal" })
+    line.style.vertical_align = "center"
+    line.style.horizontal_spacing = 8
+    local label = line.add({
+      type = "label",
+      caption = {
+        "cm.collateral-line",
+        credits.text(math.ceil(l.owed)),
+        credits.text(collateral.value(terminals.get(l.unit), w)),
+        l.call and { "cm.collateral-called", gui_util.duration(l.call - game.tick) } or "",
+      },
+    })
+    label.style.font_color = l.call and { 1, 0.5, 0.45 } or gui_util.WHITE
+    line.add({
+      type = "button",
+      caption = { "cm.collateral-repay" },
+      tags = { cm_action = "collateral-repay", id = l.id },
+    })
+  end
 end
 
 ---@param player LuaPlayer
@@ -1000,8 +1401,9 @@ local function build_window(player, w)
   price_gui.build(player, add_tab(tabs, "prices", { "cm.prices" }))
   build_orders_tab(add_tab(tabs, "orders", { "cm.orders" }))
   build_exports_tab(add_tab(tabs, "exports", { "cm.exports" }))
-  build_contracts_tab(add_tab(tabs, "contracts", { "cm.contracts" }))
-  build_bank_tab(add_tab(tabs, "bank", { "cm.bank" }), w)
+  build_contracts_tab(add_tab(tabs, "contracts", { "cm.contracts" }, true))
+  build_bank_tab(add_tab(tabs, "bank", { "cm.bank" }, true), w)
+  build_invest_tab(add_tab(tabs, "invest", { "cm.invest" }, true))
   tabs.selected_tab_index = TABS.catalog
 
   local view = storage.cm.views and storage.cm.views[player.index]
@@ -1141,7 +1543,8 @@ local function refresh_window(player, frame, w, wallet_id)
   refresh_orders_tab(player, tabs.orders, w, wallet_id)
   refresh_exports_tab(tabs.exports, w, wallet_id)
   refresh_contracts_tab(tabs.contracts, w, wallet_id)
-  refresh_bank_tab(tabs.bank, w)
+  refresh_bank_tab(tabs.bank, w, wallet_id)
+  refresh_invest_tab(tabs.invest, w, wallet_id)
 end
 
 ---@param player LuaPlayer
@@ -1291,6 +1694,66 @@ function gui.place_order(player)
     return orders.place(player, item, tonumber(form.quantity.text), limit, unit)
   end
   return imports.place(player, item, tonumber(form.quantity.text), unit)
+end
+
+-- The amount and term typed into the Invest tab's bond form.
+---@param player LuaPlayer
+---@return number amount
+---@return integer minutes
+function gui.bond_input(player)
+  local frame = window(player)
+  local form = frame and frame.inner.pane.invest.bond_form
+  if not form then
+    return 0, finance.term(1)
+  end
+  return tonumber(form.amount.text) or 0, finance.term(form.term.selected_index)
+end
+
+-- The item and quantity in the Invest tab's short form.
+---@param player LuaPlayer
+---@return string? key
+---@return number quantity
+function gui.short_input(player)
+  local frame = window(player)
+  local form = frame and frame.inner.pane.invest.short_form
+  if not form then
+    return nil, 0
+  end
+  return gui_util.picked_key(form.item), tonumber(form.quantity.text) or 0
+end
+
+-- The Contracts tab's forward form, on the market its filter shows (Nauvis for all markets).
+---@param player LuaPlayer
+---@return string market_id
+---@return "sell"|"buy" side
+---@return string? key
+---@return number quantity
+---@return integer minutes
+function gui.forward_form(player)
+  local frame = window(player)
+  local tab = frame and frame.inner.pane.contracts
+  if not tab then
+    return places.HOME, "sell", nil, 0, FORWARD_TERMS[1] or 10
+  end
+  local dropdown = tab.filters.market
+  local known = (dropdown.tags.markets or {}) --[[@as string[] ]]
+  local market_id = known[dropdown.selected_index - 1] or places.HOME
+  local side, key, quantity, minutes = forward_input(tab, market_id)
+  return market_id, side, key, quantity, minutes
+end
+
+-- The terminal and amount picked in the Bank tab's collateral form.
+---@param player LuaPlayer
+---@return integer? unit
+---@return number amount
+function gui.collateral_input(player)
+  local frame = window(player)
+  local form = frame and frame.inner.pane.bank.pledge
+  if not form then
+    return nil, 0
+  end
+  local units = (form.terminal.tags.units or {}) --[[@as integer[] ]]
+  return units[form.terminal.selected_index], tonumber(form.amount.text) or 0
 end
 
 -- The amount typed into the Bank tab's coin field, if any.

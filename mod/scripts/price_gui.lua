@@ -5,6 +5,7 @@ local catalog = require("scripts.catalog")
 local credits = require("scripts.credits")
 local gui_util = require("scripts.gui_util")
 local market_events = require("scripts.events")
+local manipulation = require("scripts.manipulation")
 local market = require("scripts.market")
 local markets = require("scripts.markets")
 local prices = require("scripts.prices")
@@ -274,6 +275,17 @@ function price_gui.build(player, tab)
   quote.style.single_line = false
   local build = right.add({ type = "label", name = "build" })
   build.style.single_line = false
+  local moves = right.add({ type = "flow", name = "moves", direction = "horizontal" })
+  moves.style.horizontal_spacing = 8
+  moves.add({ type = "label", caption = { "cm.manipulate" }, tooltip = { "cm.manipulate-tooltip" } })
+  for _, action in ipairs({ "flood", "corner", "embargo" }) do
+    moves.add({
+      type = "button",
+      name = action,
+      caption = { "cm.manipulate-" .. action },
+      tags = { cm_action = "manipulate", action = action },
+    })
+  end
 
   local stats = right.add({ type = "label", name = "stats" })
   stats.style.single_line = false
@@ -575,6 +587,7 @@ function price_gui.refresh(player, tab)
     right.header.title.caption = { "cm.price-pick" }
     right.header.buy_action.visible = false
     right.header.sell_action.visible = false
+    right.moves.visible = false
     right.quote.caption = ""
     right.build.caption = ""
     right.legend.caption = ""
@@ -590,6 +603,19 @@ function price_gui.refresh(player, tab)
   local name = markets.split(item)
   right.header.buy_action.visible = true
   right.header.sell_action.visible = true
+  right.moves.visible = true
+  local cost = manipulation.cost(item)
+  local wait = manipulation.cooldown(w)
+  for _, action in ipairs({ "flood", "corner", "embargo" }) do
+    local button = right.moves[action]
+    button.enabled = wait == 0 and wallet.spendable(w) >= cost
+    button.tooltip = wait > 0 and { "cm.manipulation-cooldown", math.ceil(wait / 3600) }
+      or {
+        "cm.manipulate-" .. action .. "-tooltip",
+        credits.text(cost),
+        settings.global["cm-manipulation-standing"].value --[[@as integer]],
+      }
+  end
   right.header.title.caption = { "", markets.icon(item), " ", prototypes.item[name].localised_name }
   right.quote.caption = {
     "cm.price-quote",

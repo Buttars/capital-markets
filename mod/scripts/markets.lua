@@ -1,6 +1,7 @@
 -- MKT-03 curve pricing for the local market. Each unit sold lowers an item's price and each unit
 -- bought raises it; prices drift back toward equilibrium (the base price) over time. Items are
 -- only tracked once traded or viewed; untracked items sit at equilibrium.
+local catalog = require("scripts.catalog")
 local events = require("scripts.events")
 local overrides = require("shared.overrides")
 local prices = require("scripts.prices")
@@ -89,11 +90,54 @@ function markets.normal_value(key)
   return value or nil
 end
 
+---@type table<string, boolean>?
+local war_goods = nil
+
+-- Ammo, turrets, walls, gates, repair packs and combat capsules: what a war economy bids up.
+---@param item string
+---@return boolean
+local function is_war_good(item)
+  if not war_goods then
+    war_goods = {}
+    local placed = overrides.war.placed_types
+    for name, prototype in pairs(prototypes.item) do
+      local result = prototype.place_result
+      if
+        overrides.war.item_types[prototype.type]
+        or (result and placed[result.type])
+        or overrides.war.items[name]
+      then
+        war_goods[name] = true
+      end
+    end
+  end
+  return war_goods[item] or false
+end
+
+-- Each market's war premium on war goods (scripts/war.lua), 1 in peacetime.
+---@param key string
+---@return number
+local function war_factor(key)
+  local war = storage.cm.war
+  local factor = war and war[markets.market_of(key)]
+  if not factor or factor == 1 then
+    return 1
+  end
+  return is_war_good((markets.split(key))) and factor --[[@as number]] or 1
+end
+
+-- Where the price settles: normal value, shifted by events, supply-chain ripples and war.
 ---@param key string
 ---@return number?
 function markets.equilibrium(key)
   local value = markets.normal_value(key)
-  return value and value * events.multiplier(key)
+  if not value then
+    return nil
+  end
+  local state = storage.cm.markets and storage.cm.markets[MARKET]
+  local entry = state and state.items[key]
+  local ripple = entry and (entry.push or 1) * (entry.pull or 1) or 1
+  return value * events.multiplier(key) * ripple * war_factor(key)
 end
 
 ---@class cm.Period
@@ -125,6 +169,8 @@ markets.PERIODS = {
 ---@field refill? integer tick the NPC depth next refills
 ---@field npc? table abstract NPC rates in saves from before NPC factories; cleared on update
 ---@field flow? { start: integer, bought: integer, sold: integer, last_bought: integer, last_sold: integer } NPC trade this minute and last
+---@field push? number cost push: how far the item's inputs' prices have moved its equilibrium
+---@field pull? number demand pull: how far its consumers' prices have moved its equilibrium
 
 ---@class cm.Market
 ---@field items table<string, cm.MarketItem>
@@ -453,6 +499,53 @@ function markets.npc_rates(item)
   return flow.last_bought, flow.last_sold
 end
 
+-- Price deviation from normal of a tracked key, or 0 if it isn't tracked. `own` divides out the
+-- key's own cost push, so demand pull reacts to demand and not to the push it caused.
+---@param key string
+---@param own? boolean
+---@return number
+local function deviation(key, own)
+  local entry = items()[key]
+  local normal = entry and markets.normal_value(key)
+  if not entry or not normal or normal <= 0 then
+    return 0
+  end
+  return entry.price / (normal * (own and entry.push or 1)) - 1
+end
+
+-- Supply-chain ripples: an item's equilibrium follows its inputs' prices (cost push) and, half as
+-- strongly, its consumers' (demand pull), moving at the recovery rate.
+---@param key string
+---@param entry cm.MarketItem
+---@param rate number
+local function ripple(key, entry, rate)
+  local strength = settings.global["cm-ripple-strength"].value --[[@as number]]
+  local name, quality = markets.split(key)
+  local market_id = markets.market_of(key)
+  ---@type number
+  local push = 0
+  for _, input in pairs(catalog.inputs(name)) do
+    push = push + input.share * deviation(markets.key(input.name, quality, market_id))
+  end
+  ---@type number
+  local pull, count = 0, 0
+  for _, product in pairs(catalog.consumers(name)) do
+    local product_key = markets.key(product, quality, market_id)
+    if items()[product_key] then
+      pull = pull + deviation(product_key, true)
+      count = count + 1
+    end
+  end
+  pull = count > 0 and pull / count or 0
+  local limit = overrides.ripple_limit
+  local function toward(current, target)
+    target = math.max(1 / limit, math.min(limit, target))
+    return current + (target - current) * rate
+  end
+  entry.push = toward(entry.push or 1, 1 + strength * push)
+  entry.pull = toward(entry.pull or 1, 1 + strength * 0.5 * pull)
+end
+
 -- Called every tick. PERF-01: each tick updates a sixtieth of the tracked items, so every item
 -- drifts toward equilibrium and extends its candles once a second without any one tick paying for
 -- the whole market.
@@ -469,6 +562,7 @@ function markets.tick(tick)
       entry.price = entry.price + (target - entry.price) * closed
       -- Saves from before NPC factories kept abstract NPC rates here.
       entry.npc = nil
+      ripple(item, entry, closed)
       record(entry)
     end
   end

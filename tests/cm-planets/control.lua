@@ -124,3 +124,53 @@ script.on_nth_tick(1150, function(event)
   end
 end)
 
+-- Courier (Space Age): taking a courier contract puts its sealed cargo in the team's import terminal
+-- on the origin planet; delivering it pays the fee and returns the deposit.
+script.on_nth_tick(1200, function(event)
+  if event.tick ~= 1200 or not script.active_mods["space-age"] then
+    return
+  end
+  remote.call("cm_debug", "set_balance", FORCE, 1000000)
+  local pickup = game.surfaces.nauvis.create_entity({
+    name = "cm-import-terminal",
+    position = { 120, 120 },
+    force = FORCE,
+    raise_built = true,
+  })
+  local contract = remote.call("cm_debug", "post_contract", "courier")
+  if not pickup or not contract or contract.kind ~= "courier" then
+    return fail("could not post a courier contract")
+  end
+  if not remote.call("cm_debug", "take_contract", FORCE, contract.id) then
+    return fail("could not take a courier contract")
+  end
+  storage.courier = {
+    contract = contract,
+    cargo = pickup.get_item_count("cm-sealed-cargo"),
+    before = remote.call("cm_debug", "balance", FORCE) or 0,
+  }
+  remote.call("cm_debug", "deliver_contract", FORCE, contract.id, false)
+end)
+
+script.on_nth_tick(1290, function(event)
+  if event.tick ~= 1290 or not storage.courier then
+    return
+  end
+  local c = storage.courier
+  local paid = (remote.call("cm_debug", "balance", FORCE) or 0) - c.before
+  log(
+    ("CM-TEST courier: %d sealed cargo picked up for %s, delivery paid %d (fee %d + deposit %d)"):format(
+      c.cargo,
+      c.contract.market_id,
+      paid,
+      c.contract.reward,
+      c.contract.deposit
+    )
+  )
+  if c.cargo ~= c.contract.quantity then
+    fail("taking a courier contract should load its sealed cargo at the origin")
+  end
+  if paid ~= c.contract.reward + c.contract.deposit then
+    fail("delivering a courier contract should pay the fee and return the deposit")
+  end
+end)

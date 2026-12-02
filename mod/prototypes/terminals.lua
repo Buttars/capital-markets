@@ -1,3 +1,6 @@
+require("circuit-connector-sprites")
+local util = require("util")
+
 local function tinted_icons(prototype, tint)
   local icons = prototype.icons and table.deepcopy(prototype.icons)
     or { { icon = prototype.icon, icon_size = prototype.icon_size or 64 } }
@@ -35,6 +38,24 @@ local function container(name, base, tint, inventory_size)
   return entity
 end
 
+-- Lets a terminal be wired: it reads out its contents like any chest, and its input signals set
+-- stock targets (scripts/terminal_circuits.lua). Vanilla's chest connector, moved for the 2x2 body.
+local function wire(entity)
+  -- Both globals come from core's circuit-connector-sprites, required above.
+  ---@diagnostic disable-next-line: undefined-global
+  local template = universal_connector_template
+  entity.circuit_connector = circuit_connector_definitions.create_vector(template, {
+    {
+      variation = 26,
+      main_offset = util.by_pixel(6, 11),
+      shadow_offset = util.by_pixel(15, 15),
+      show_shadow = true,
+    },
+  })
+  entity.circuit_wire_max_distance = default_circuit_wire_max_distance
+  return entity
+end
+
 local function item(name, entity, order)
   return {
     type = "item",
@@ -67,8 +88,9 @@ end
 local starter = container("cm-starter-post", "steel-chest", { r = 1, g = 0.8, b = 0.35 }, 32)
 starter.minable = nil
 
-local export = container("cm-export-terminal", "iron-chest", { r = 0.45, g = 1, b = 0.45 }, 32)
-local import = container("cm-import-terminal", "iron-chest", { r = 0.45, g = 0.7, b = 1 }, 32)
+local export =
+  wire(container("cm-export-terminal", "iron-chest", { r = 0.45, g = 1, b = 0.45 }, 32))
+local import = wire(container("cm-import-terminal", "iron-chest", { r = 0.45, g = 0.7, b = 1 }, 32))
 local junker = container("cm-junker", "wooden-chest", { r = 0.7, g = 0.55, b = 0.45 }, 16)
 
 local fluid = table.deepcopy(data.raw["storage-tank"]["storage-tank"])
@@ -122,9 +144,21 @@ data:extend({
 -- MKT-16: the Global Exchange is reached from orbit. With Space Age that's this terminal, which
 -- can only be built on a space platform (zero gravity); the base game sells by rocket instead.
 if mods["space-age"] then
-  local orbital = container("cm-orbital-exchange", "steel-chest", { r = 0.8, g = 0.55, b = 1 }, 48)
+  local orbital =
+    wire(container("cm-orbital-exchange", "steel-chest", { r = 0.8, g = 0.55, b = 1 }, 48))
   orbital.surface_conditions = { { property = "gravity", max = 0 } }
   local crate = data.raw.item["steel-chest"]
+  data:extend({
+    {
+      type = "item",
+      name = "cm-sealed-cargo",
+      icons = tinted_icons(crate, { r = 0.9, g = 0.75, b = 0.4 }),
+      subgroup = "storage",
+      order = "z[capital-markets]-y",
+      stack_size = 10,
+      hidden_in_factoriopedia = true,
+    },
+  })
   data:extend({
     orbital,
     item("cm-orbital-exchange", orbital, "f"),
@@ -138,9 +172,12 @@ end
 
 -- Experimental terminals, each a variant with a trade-off (see scripts/terminals.lua).
 if settings.startup["cm-experimental-terminals"].value then
-  local bulk = container("cm-bulk-terminal", "steel-chest", { r = 0.35, g = 0.85, b = 0.75 }, 96)
-  local express = container("cm-express-terminal", "iron-chest", { r = 1, g = 0.5, b = 0.3 }, 32)
-  local dock = container("cm-contract-dock", "iron-chest", { r = 0.95, g = 0.95, b = 0.5 }, 48)
+  local bulk =
+    wire(container("cm-bulk-terminal", "steel-chest", { r = 0.35, g = 0.85, b = 0.75 }, 96))
+  local express =
+    wire(container("cm-express-terminal", "iron-chest", { r = 1, g = 0.5, b = 0.3 }, 32))
+  local dock =
+    wire(container("cm-contract-dock", "iron-chest", { r = 0.95, g = 0.95, b = 0.5 }, 48))
   data:extend({
     bulk,
     express,

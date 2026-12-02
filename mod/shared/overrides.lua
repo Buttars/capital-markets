@@ -138,14 +138,53 @@ overrides.contracts = {
     max_minutes = 60,
   },
   interplanetary_share = 0.3,
+  -- Courier contracts (Space Age): carry a sealed cargo lot between planets. The deposit is its
   -- declared value; the fee is a share of it.
+  courier = {
+    value = 20000,
+    fee = 0.15,
+    min_units = 5,
+    max_units = 20,
+    min_minutes = 40,
+    max_minutes = 60,
+  },
+  courier_share = 0.25,
 }
 
 -- MKT-12: the least NPC trade per item per minute (before scaling for value) that order book depth
 -- and market moves assume, even for an item NPCs aren't trading.
 overrides.npc = { rate_per_minute = 60 }
 
+-- Supply-chain ripples never move an equilibrium more than this factor either way.
+overrides.ripple_limit = 2
+
+-- War economy (scripts/war.lua): what counts as war goods, and how evolution and recent losses of
 -- military buildings raise their prices on a planet's market.
+overrides.war = {
+  item_types = { ammo = true, ["repair-tool"] = true },
+  placed_types = {
+    ["ammo-turret"] = true,
+    ["electric-turret"] = true,
+    ["fluid-turret"] = true,
+    ["artillery-turret"] = true,
+    wall = true,
+    gate = true,
+    ["land-mine"] = true,
+  },
+  items = {
+    grenade = true,
+    ["cluster-grenade"] = true,
+    ["defender-capsule"] = true,
+    ["distractor-capsule"] = true,
+    ["destroyer-capsule"] = true,
+  },
+  evolution = 0.5,
+  per_loss = 0.02,
+  max_losses = 25,
+  loss_minutes = 10,
+  announce_above = 1.2,
+}
+
 -- Experimental terminals: the bulk terminal's minimum lot and the share of sales it gets back, the
 -- express terminal's surcharge, and the bonus a contract dock adds to what it delivers.
 overrides.experimental =

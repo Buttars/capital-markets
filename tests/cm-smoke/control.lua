@@ -152,6 +152,27 @@ script.on_nth_tick(360, function(event)
   storage.event_price = remote.call("cm_debug", "price", EVENT_ITEM)
 end)
 
+script.on_nth_tick(1020, function(event)
+  if event.tick ~= 1020 then
+    return
+  end
+  local price = remote.call("cm_debug", "price", EVENT_ITEM)
+  log(
+    ("CM-TEST events: glut x%.2f, %s %.3f -> %.3f"):format(
+      storage.event_multiplier or 0,
+      EVENT_ITEM,
+      storage.event_price or 0,
+      price
+    )
+  )
+  if not storage.event_multiplier then
+    return fail("could not start an event")
+  end
+  if price >= storage.event_price then
+    fail("a glut should pull the price down")
+  end
+end)
+
 -- Charts render onto a hidden surface through a camera; headless can't see them, but can check
 -- that drawing iron plate's history creates objects and that the surface stays off the map.
 script.on_nth_tick(480, function(event)

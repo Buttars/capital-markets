@@ -4,8 +4,11 @@ local price_tag = require("scripts.price_tag")
 local prices = require("scripts.prices")
 local credits = require("scripts.credits")
 local wallet = require("scripts.wallet")
+local war = require("scripts.war")
 local loan = require("scripts.loan")
+local auctions = require("scripts.auctions")
 local bank = require("scripts.bank")
+local collateral = require("scripts.collateral")
 local coins = require("scripts.coins")
 local contracts = require("scripts.contracts")
 local rockets = require("scripts.rockets")
@@ -15,9 +18,12 @@ local starter_post = require("scripts.starter_post")
 local gui = require("scripts.gui")
 local search = require("scripts.search")
 local terminals = require("scripts.terminals")
+local terminal_circuits = require("scripts.terminal_circuits")
+local houses = require("scripts.houses")
 local imports = require("scripts.imports")
 local orders = require("scripts.orders")
 local exports = require("scripts.exports")
+local finance = require("scripts.finance")
 local circuits = require("scripts.circuits")
 local fluids = require("scripts.fluids")
 local junker = require("scripts.junker")
@@ -25,6 +31,7 @@ local market_events = require("scripts.events")
 local gui_util = require("scripts.gui_util")
 local hud = require("scripts.hud")
 local markets = require("scripts.markets")
+local manipulation = require("scripts.manipulation")
 local market = require("scripts.market")
 local price_gui = require("scripts.price_gui")
 local chart = require("scripts.chart")
@@ -300,6 +307,22 @@ script.on_event(defines.events.on_gui_click, function(event)
     gui.close(player)
   elseif action == "contract-chart" then
     gui.show_chart(player, tags.item --[[@as string]])
+  elseif action == "manipulate" then
+    local prices_tab = gui.prices_tab(player)
+    local key = prices_tab and prices_tab.tags.item --[[@as string?]]
+    if key and key ~= "" then
+      local ok, refusal = manipulation.act(w, key, tags.action --[[@as "flood"|"corner"|"embargo"]])
+      if ok then
+        force.print({
+          "cm.manipulated",
+          player.name,
+          { "cm.manipulate-" .. tags.action },
+          markets.icon(key),
+        })
+      elseif refusal then
+        player.print(refusal)
+      end
+    end
   elseif action == "price-buy" or action == "price-sell" then
     local prices_tab = gui.prices_tab(player)
     local key = prices_tab and prices_tab.tags.item --[[@as string?]]
@@ -346,6 +369,90 @@ script.on_event(defines.events.on_gui_click, function(event)
     local paid = bank.pay_overdue(w)
     if paid > 0 then
       force.print({ "cm.overdue-paid", player.name, credits.text(paid) })
+    end
+  elseif action == "sell-short" then
+    local key, quantity = gui.short_input(player)
+    ---@type cm.Short?, LocalisedString?
+    local short, refusal =
+      nil, {
+        "cm.short-hint",
+        settings.global["cm-short-margin"].value --[[@as integer]],
+      }
+    if key then
+      short, refusal = finance.sell_short(w, key, quantity)
+    end
+    if short then
+      force.print({ "cm.short-opened", player.name, short.quantity, markets.icon(short.key) })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "close-short" then
+    local result = finance.close_short(w, tags.id --[[@as integer]])
+    force.print({ "cm.short-closed", player.name, credits.text(math.floor(result)) })
+  elseif action == "auction-bid" then
+    local ok, refusal = auctions.bid(w, wallet.id(force), tags.id --[[@as integer]])
+    if not ok and refusal then
+      player.print(refusal)
+    end
+  elseif action == "house-buy" or action == "house-sell" then
+    local house = houses.get(tags.id --[[@as integer]])
+    if house and action == "house-buy" then
+      local ok, refusal = houses.buy_shares(w, wallet.id(force), house, 10)
+      if not ok and refusal then
+        player.print(refusal)
+      end
+    elseif house then
+      houses.sell_shares(w, wallet.id(force), house, 10)
+    end
+  elseif action == "write-forward" then
+    local market_id, side, key, quantity, minutes = gui.forward_form(player)
+    ---@type cm.Contract?, LocalisedString?
+    local contract, refusal = nil, { "cm.forward-hint" }
+    if key then
+      contract, refusal =
+        contracts.write_forward(w, wallet.id(force), market_id, key, side, quantity, minutes)
+    end
+    if contract then
+      force.print({
+        "cm.forward-written",
+        player.name,
+        { "cm." .. contract.kind },
+        contract.quantity,
+        markets.icon(contract.item),
+        credits.text(contract.price or 0),
+      })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "collateral-borrow" then
+    local unit, amount = gui.collateral_input(player)
+    ---@type boolean, LocalisedString?
+    local ok, refusal = false, { "cm.collateral-no-terminal" }
+    if unit then
+      ok, refusal = collateral.borrow(w, wallet.id(force), unit, amount)
+    end
+    if ok then
+      force.print({ "cm.collateral-taken", player.name, credits.text(math.floor(amount)) })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "collateral-repay" then
+    local paid = collateral.repay(w, tags.id --[[@as integer]])
+    if paid > 0 then
+      force.print({ "cm.collateral-repaid", player.name, credits.text(paid) })
+    end
+  elseif action == "buy-bond" then
+    local amount, minutes = gui.bond_input(player)
+    local ok, refusal = finance.buy_bond(w, amount, minutes)
+    if ok then
+      force.print({ "cm.bond-bought", player.name, credits.text(math.floor(amount)), minutes })
+    elseif refusal then
+      player.print(refusal)
+    end
+  elseif action == "redeem-bond" then
+    local returned = finance.redeem(w, tags.id --[[@as integer]])
+    if returned > 0 then
+      force.print({ "cm.bond-redeemed", player.name, credits.text(returned) })
     end
   elseif action == "withdraw-coins" then
     local paid, refusal = coins.withdraw(w, wallet.id(force), gui.coin_amount(player) or 0)
@@ -541,18 +648,24 @@ script.on_event(defines.events.script_raised_revive, on_built, built_filters)
 script.on_nth_tick(60, function()
   starter_post.process_all()
   circuits.process()
+  terminal_circuits.process()
   exports.process()
   junker.process()
   fluids.process()
   market_events.tick()
   if game.tick % 600 == 0 then
+    war.tick()
   end
   imports.process()
   orders.process()
   loan.accrue()
   bank.tick()
+  finance.tick()
+  collateral.tick()
   standing.tick()
   contracts.tick(places.list())
+  auctions.tick(markets.tracked)
+  houses.tick()
   terminals.prune()
   hud.sample()
   gui.refresh_all()
@@ -560,6 +673,11 @@ end)
 
 script.on_event(defines.events.on_selected_entity_changed, price_tag.on_selected)
 
+local war_filters = {}
+for type in pairs(overrides.war.placed_types) do
+  table.insert(war_filters, { filter = "type", type = type })
+end
+script.on_event(defines.events.on_entity_died, war.on_entity_died, war_filters)
 script.on_event(
   defines.events.on_player_cursor_stack_changed,
   for_player(function(player)
@@ -776,6 +894,15 @@ remote.add_interface("cm_debug", {
   end,
   -- Units still on their way to an import terminal.
   ---@param unit integer
+  pending_units = function(unit)
+    local terminal = terminals.get(unit)
+    local total = 0
+    for _, delivery in pairs(terminal and imports.pending(terminal.wallet_id, unit) or {}) do
+      total = total + delivery.remaining
+    end
+    return total
+  end,
+  ---@param unit integer
   ---@param item string
   sell_once = function(unit, item)
     local terminal = terminals.get(unit)
@@ -844,7 +971,7 @@ remote.add_interface("cm_debug", {
   sell_price = function(item, force_name)
     return market.sell_price(item, wallet.get(game.forces[force_name]))
   end,
-  ---@param kind? "supply"|"bulk"|"interplanetary"
+  ---@param kind? "supply"|"bulk"|"interplanetary"|"courier"
   post_contract = function(kind)
     local contract = contracts.post_now(standing.DEFAULT_MARKET, kind or "supply")
     return contract
@@ -930,6 +1057,171 @@ remote.add_interface("cm_debug", {
   terminal_market = function(unit)
     local terminal = terminals.get(unit)
     return terminal and terminal.market_id
+  end,
+  ---@param item string
+  ---@param market_id string
+  ---@param force_name string
+  ---@param amount integer
+  ---@param minutes integer
+  buy_bond = function(force_name, amount, minutes)
+    return (finance.buy_bond(wallet.get(game.forces[force_name]), amount, minutes))
+  end,
+  -- Matures every bond the team holds at its next update.
+  ---@param force_name string
+  mature_bonds = function(force_name)
+    for _, bond in pairs(finance.bonds(wallet.get(game.forces[force_name]))) do
+      bond.matures = game.tick
+    end
+  end,
+  ---@param force_name string
+  savings_earned = function(force_name)
+    return wallet.get(game.forces[force_name]).savings_earned or 0
+  end,
+  ---@param force_name string
+  ---@param unit integer
+  collateral_limit = function(force_name, unit)
+    return collateral.limit(terminals.get(unit), wallet.get(game.forces[force_name]))
+  end,
+  ---@param force_name string
+  ---@param unit integer
+  ---@param amount integer
+  collateral_borrow = function(force_name, unit, amount)
+    local force = game.forces[force_name]
+    return (collateral.borrow(wallet.get(force), wallet.id(force), unit, amount))
+  end,
+  ---@param force_name string
+  collateral_loans = function(force_name)
+    return #collateral.loans(wallet.get(game.forces[force_name]))
+  end,
+  ---@param force_name string
+  ---@param key string
+  ---@param side "sell"|"buy"
+  ---@param quantity integer
+  ---@param minutes integer
+  write_forward = function(force_name, key, side, quantity, minutes)
+    local force = game.forces[force_name]
+    local contract = contracts.write_forward(
+      wallet.get(force),
+      wallet.id(force),
+      markets.market_of(key),
+      key,
+      side,
+      quantity,
+      minutes
+    )
+    return contract and { id = contract.id, price = contract.price, deposit = contract.deposit }
+  end,
+  ---@param force_name string
+  ---@param key string
+  ---@param quantity integer
+  sell_short = function(force_name, key, quantity)
+    local short = finance.sell_short(wallet.get(game.forces[force_name]), key, quantity)
+    return short and short.id
+  end,
+  ---@param force_name string
+  shorts_open = function(force_name)
+    return #finance.shorts(wallet.get(game.forces[force_name]))
+  end,
+  ---@param force_name string
+  ---@param key string
+  ---@param action "flood"|"corner"|"embargo"
+  manipulate = function(force_name, key, action)
+    return (manipulation.act(wallet.get(game.forces[force_name]), key, action))
+  end,
+  ---@param key string
+  embargoed = function(key)
+    return market_events.embargoed(key)
+  end,
+  -- Posts an auction for one of `keys`, closing soon and with no NPC interest.
+  ---@param keys string[]
+  post_auction = function(keys)
+    local lot = auctions.post_now(keys)
+    if not lot then
+      return nil
+    end
+    lot.npc_limit = 0
+    lot.ends = game.tick + 120
+    return lot.id
+  end,
+  -- Ends a lot at its next update.
+  ---@param id integer
+  end_auction = function(id)
+    for _, lot in pairs(auctions.list()) do
+      if lot.id == id then
+        lot.ends = game.tick
+      end
+    end
+  end,
+  ---@param force_name string
+  ---@param id integer
+  auction_bid = function(force_name, id)
+    local force = game.forces[force_name]
+    return (auctions.bid(wallet.get(force), wallet.id(force), id))
+  end,
+  -- Lets a trading house trade now.
+  ---@param id integer
+  house_act = function(id)
+    local house = houses.get(id)
+    if house then
+      houses.debug_act(house)
+    end
+  end,
+  ---@param id integer
+  house_info = function(id)
+    local house = houses.get(id)
+    return house
+      and {
+        personality = house.personality,
+        cash = house.cash,
+        holdings = house.holdings,
+        last_product = house.last_product,
+        majority = houses.majority(house),
+      }
+  end,
+  ---@param force_name string
+  ---@param id integer
+  ---@param count integer
+  buy_house_shares = function(force_name, id, count)
+    local force = game.forces[force_name]
+    local house = houses.get(id)
+    return house and (houses.buy_shares(wallet.get(force), wallet.id(force), house, count))
+  end,
+  -- Gives a house a profit and pays its dividend now.
+  ---@param id integer
+  ---@param profit number
+  house_dividend = function(id, profit)
+    local house = houses.get(id)
+    if house then
+      house.cash = house.cash + profit
+      houses.debug_dividend(house)
+    end
+  end,
+  -- Has a house post its contract now; returns the contract id.
+  ---@param id integer
+  house_contract = function(id)
+    local house = houses.get(id)
+    local contract = house and houses.debug_contract(house)
+    return contract and contract.id
+  end,
+  ---@param key string
+  ---@param price number
+  set_price = function(key, price)
+    local entry = markets.track(key)
+    if entry then
+      entry.price = price
+    end
+  end,
+  ---@param key string
+  market_entry = function(key)
+    local entry = markets.track(key)
+    return entry
+      and {
+        price = entry.price,
+        normal = markets.normal_value(key),
+        equilibrium = markets.equilibrium(key),
+        push = entry.push or 1,
+        pull = entry.pull or 1,
+      }
   end,
   market_price = function(item, market_id)
     return markets.price(markets.key(item, nil, market_id))

@@ -632,3 +632,67 @@ script.on_nth_tick(1430, function(event)
   end
 end)
 
+-- Wired terminals: a target of 50 iron plates on an import terminal orders the shortfall, and a
+-- target of 20 on an export terminal sells everything above 20.
+---@param target LuaEntity
+---@param position MapPosition
+---@param count integer
+local function wire_target(target, position, count)
+  local combinator = game.surfaces.nauvis.create_entity({
+    name = "constant-combinator",
+    position = position,
+    force = FORCE,
+  })
+  if not combinator then
+    return fail("could not place a constant combinator")
+  end
+  local behavior = combinator.get_or_create_control_behavior() --[[@as LuaConstantCombinatorControlBehavior]]
+  local section = behavior.get_section(1) or behavior.add_section()
+  if section then
+    section.filters =
+      { { value = { type = "item", name = "iron-plate", quality = "normal" }, min = count } }
+  end
+  local from = combinator.get_wire_connector(defines.wire_connector_id.circuit_red, true)
+  local to = target.get_wire_connector(defines.wire_connector_id.circuit_red, true)
+  if not from or not to or not from.connect_to(to, false) then
+    fail("could not wire the combinator to " .. target.name)
+  end
+end
+
+script.on_nth_tick(1210, function(event)
+  if event.tick ~= 1210 then
+    return
+  end
+  local buyer = place("cm-import-terminal", { 90, -60 })
+  local seller = place("cm-export-terminal", { 90, -66 })
+  if not buyer or not seller then
+    return
+  end
+  seller.insert({ name = "iron-plate", count = 100 })
+  wire_target(buyer, { 92, -60 }, 50)
+  wire_target(seller, { 92, -66 }, 20)
+  storage.wired = { buyer = buyer, seller = seller }
+end)
+
+script.on_nth_tick(1330, function(event)
+  if event.tick ~= 1330 or not storage.wired then
+    return
+  end
+  local buyer, seller = storage.wired.buyer, storage.wired.seller
+  local ordered = remote.call("cm_debug", "pending_units", buyer.unit_number) or 0
+  local arrived = buyer.get_item_count("iron-plate")
+  local left = seller.get_item_count("iron-plate")
+  log(
+    ("CM-TEST wired terminals: import ordered %d (%d arrived) for a target of 50; export kept %d of 100 for a target of 20"):format(
+      ordered,
+      arrived,
+      left
+    )
+  )
+  if ordered + arrived ~= 50 then
+    fail("a wired import terminal should order up to its target")
+  end
+  if left ~= 20 then
+    fail("a wired export terminal should sell everything above its target")
+  end
+end)

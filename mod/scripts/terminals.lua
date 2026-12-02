@@ -52,6 +52,9 @@ terminals.NAMES = {
 ---@field carry? number credits owed or earned below one whole credit
 ---@field refused? table<string, integer> tick each item was last refused, to limit flying text
 ---@field circuit? cm.CircuitSettings
+---@field pledged? integer the collateral loan this terminal's stock backs
+---@field circuit_orders? table<string, integer> tick a wire target last ordered each item
+
 ---@class cm.CircuitSettings
 ---@field mode "prices"|"saturation"|"account"|"orders"|"control"
 ---@field channel "bid"|"ask" which price the prices mode outputs
@@ -75,6 +78,8 @@ terminals.NAMES = {
 ---@field sold integer
 ---@field held? boolean added automatically when the item arrived; nothing sells until a player turns it on
 ---@field circuit? boolean set from a market combinator's signals, replaced when they change
+---@field wired? boolean added by a signal on the terminal's own wires; dropped when the signal goes
+---@field circuit_keep? integer the keep amount a signal on the terminal's wires sets; it overrides keep and held
 
 ---@param entity LuaEntity
 function terminals.register(entity)
