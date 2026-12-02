@@ -208,3 +208,18 @@ script.on_nth_tick(540, function(event)
   end
 end)
 
+-- Filling a barrel only repackages the fluid, so a barrel of water is worth about an empty barrel.
+script.on_nth_tick(570, function(event)
+  if event.tick ~= 570 then
+    return
+  end
+  local barrel = remote.call("cm_debug", "normal_value", "barrel", "normal")
+  local water = remote.call("cm_debug", "normal_value", "water-barrel", "normal")
+  if not barrel or not water then
+    return
+  end
+  log(("CM-TEST barrels: empty %.2f, water %.2f"):format(barrel, water))
+  if water > barrel + 2 then
+    fail("a barrel of water should be worth about an empty barrel")
+  end
+end)

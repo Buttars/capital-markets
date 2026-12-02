@@ -36,11 +36,18 @@ local function priced_recipes()
   return list
 end
 
+-- Filling or emptying a barrel only repackages a fluid, so it adds no value: otherwise a barrel of
+-- free water sells for several times the empty barrel.
+local PACKAGING = { ["fill-barrel"] = true, ["empty-barrel"] = true }
+
 -- Each recipe offers every product it makes at its total cost minus the known value of the other
 -- products, split over the products without a value yet. Splitting by count alone lets a recipe
 -- like barrel emptying price the barrel as a 51st of the fluid inside it.
 ---@param recipe LuaRecipePrototype
 local function derive(values, fixed, recipe, time_value, value_add)
+  if PACKAGING[recipe.subgroup.name] then
+    time_value, value_add = 0, 1
+  end
   ---@type number
   local cost = recipe.energy * time_value
   for _, ingredient in pairs(recipe.ingredients) do
