@@ -8,6 +8,7 @@ local imports = require("scripts.imports")
 local market = require("scripts.market")
 local markets = require("scripts.markets")
 local overrides = require("shared.overrides")
+local npc = require("scripts.npc.init")
 local places = require("scripts.places")
 local standing = require("scripts.standing")
 local terminals = require("scripts.terminals")
@@ -36,6 +37,7 @@ contracts.CARGO = "cm-sealed-cargo"
 ---@field deadline? integer
 ---@field docked? integer units delivered through a contract dock
 ---@field house? integer the trading house that posted it
+---@field npc_name? string the NPC factory whose shortage it fills
 ---@field reserved? string wallet id of the house's majority owner, who alone may take it until `reserved_until`
 ---@field reserved_until? integer
 ---@field warned? boolean the taker was told time is running out
@@ -80,12 +82,14 @@ end
 ---@param current cm.ContractBoard
 ---@param market_id string
 ---@param forced? "supply"|"bulk"|"interplanetary"|"courier" for tests: the kind to post
+---@param wanted? { key: string, units: number, factory: cm.NpcFactory } an NPC factory's shortage to post for
 ---@return cm.Contract?
-local function post(current, market_id, forced)
+local function post(current, market_id, forced, wanted)
   local tune = overrides.contracts
   local rng = current.rng
   if
-    prototypes.item[contracts.CARGO]
+    not wanted
+    and prototypes.item[contracts.CARGO]
     and (forced == "courier" or (not forced and rng() < tune.courier_share))
   then
     local destinations = {}
@@ -118,11 +122,16 @@ local function post(current, market_id, forced)
       return contract
     end
   end
-  local items = candidates(market_id)
-  if #items == 0 then
-    return nil
+  local item
+  if wanted then
+    item = wanted.key
+  else
+    local items = candidates(market_id)
+    if #items == 0 then
+      return nil
+    end
+    item = items[rng(#items)] --[[@as string]]
   end
-  local item = items[rng(#items)] --[[@as string]]
   local value = markets.normal_value(item) or 1
   ---@type "supply"|"bulk"|"interplanetary"
   local kind = rng() < tune.bulk_share and "bulk" or "supply"
@@ -138,7 +147,8 @@ local function post(current, market_id, forced)
     end
   end
   if
-    #planets > 0
+    not wanted
+    and #planets > 0
     and (forced == "interplanetary" or (not forced and rng() < tune.interplanetary_share))
   then
     kind = "interplanetary"
@@ -155,6 +165,11 @@ local function post(current, market_id, forced)
   local units = budget / value
   local quantity = units >= 20 and math.floor(units / 10 + 0.5) * 10
     or math.max(1, math.floor(units))
+  -- A shortage contract asks for no more than the factory is short of.
+  if wanted then
+    local short = math.max(1, math.ceil(wanted.units))
+    quantity = math.min(quantity, short >= 20 and math.ceil(short / 10) * 10 or short)
+  end
   local reward = math.floor(quantity * value * spec.premium + 0.5)
   local minutes = rng(spec.min_minutes, spec.max_minutes) --[[@as integer]]
   ---@type cm.Contract
@@ -171,6 +186,7 @@ local function post(current, market_id, forced)
     duration = minutes * 3600,
     tier = tier,
     expires = game.tick + tune.board_minutes * 3600,
+    npc_name = wanted and wanted.factory.name or nil,
   }
   current.next_id = current.next_id + 1
   current.list[contract.id] = contract
@@ -453,7 +469,18 @@ function contracts.tick(market_ids)
   for _, market_id in pairs(market_ids) do
     local open = contracts.board(market_id)
     if #open < overrides.contracts.board_size then
-      post(current, market_id)
+      -- NPC factories post what they're short of; with no shortages the board draws as before.
+      local open_items = {}
+      for _, contract in pairs(open) do
+        open_items[contract.item] = true
+      end
+      local need
+      for _, shortage in ipairs(npc.shortages(market_id)) do
+        if not need and not open_items[shortage.key] then
+          need = shortage
+        end
+      end
+      post(current, market_id, nil, need)
     end
   end
 end
@@ -461,9 +488,10 @@ end
 -- For tests: posts a contract on the board right away.
 ---@param market_id string
 ---@param kind? "supply"|"bulk"|"interplanetary"|"courier"
+---@param wanted? { key: string, units: number, factory: cm.NpcFactory }
 ---@return cm.Contract?
-function contracts.post_now(market_id, kind)
-  return post(board(), market_id, kind)
+function contracts.post_now(market_id, kind, wanted)
+  return post(board(), market_id, kind, wanted)
 end
 
 return contracts

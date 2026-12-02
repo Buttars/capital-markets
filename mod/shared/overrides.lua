@@ -155,6 +155,249 @@ overrides.contracts = {
 -- and market moves assume, even for an item NPCs aren't trading.
 overrides.npc = { rate_per_minute = 60 }
 
+-- NPC factories (scripts/npc). Money is in credits, times in simulated minutes.
+overrides.npc_sim = {
+  start_cash = 40000,
+  start_lines = 2,
+  -- A line's share of one full-speed machine. A whole factory's output has to fit what the market
+  -- absorbs (tens of units a minute per item), or every factory gluts its own market.
+  line_output = 0.2,
+  max_sites = 4,
+  -- How many minutes of a line's output a factory keeps in stock before it idles.
+  stock_minutes = 20,
+  -- It sells only while the price beats its unit cost by this much.
+  sell_margin = 1.05,
+  -- Mined raw materials cost it this share of their normal value.
+  mining_cost = 0.5,
+  -- Research units a minute: a base plus this many per production line.
+  lab_base = 1,
+  lab_per_line = 0.5,
+  -- Share of its cash a factory spends on science packs a minute.
+  research_budget = 0.3,
+  -- Share of research packs a factory makes itself rather than buying.
+  research_inhouse = 0.75,
+  -- Below this share of its starting cash, a factory sells stock down to this share of its cost.
+  fire_sale_cash = 0.1,
+  fire_sale_floor = 0.8,
+  -- It expands when cash covers a line's build kit this many times over.
+  expand_reserve = 2,
+  mothball_minutes = 10,
+  pivot_minutes = 30,
+  bankrupt_minutes = 15,
+  -- Minutes before a bankrupt factory's slot is filled by a new entrant.
+  respawn_minutes = 20,
+  -- Products a new factory can start with: early intermediates and plates.
+  starter_products = {
+    "iron-plate",
+    "copper-plate",
+    "stone-brick",
+    "iron-gear-wheel",
+    "copper-cable",
+    "electronic-circuit",
+    "transport-belt",
+    "inserter",
+    "pipe",
+    "automation-science-pack",
+    "firearm-magazine",
+  },
+  -- What a new production line costs to build, by the technology that makes that kit available; a
+  -- factory buys the best kit it has researched.
+  kits = {
+    {
+      tech = nil,
+      items = {
+        ["burner-mining-drill"] = 4,
+        ["stone-furnace"] = 4,
+        ["burner-inserter"] = 6,
+        ["transport-belt"] = 20,
+      },
+    },
+    {
+      tech = "automation",
+      items = {
+        ["assembling-machine-1"] = 2,
+        ["inserter"] = 6,
+        ["transport-belt"] = 30,
+        ["small-electric-pole"] = 6,
+        ["electric-mining-drill"] = 2,
+      },
+    },
+    {
+      tech = "automation-2",
+      items = {
+        ["assembling-machine-2"] = 2,
+        ["fast-inserter"] = 4,
+        ["fast-transport-belt"] = 20,
+        ["medium-electric-pole"] = 6,
+        ["steel-furnace"] = 2,
+      },
+    },
+    {
+      tech = "automation-3",
+      items = {
+        ["assembling-machine-3"] = 2,
+        ["bulk-inserter"] = 4,
+        ["express-transport-belt"] = 20,
+        ["substation"] = 2,
+        ["electric-furnace"] = 2,
+      },
+    },
+  },
+  -- Crafting speed of the best assembler a factory has researched.
+  speeds = { { tech = "automation-3", speed = 1.25 }, { tech = "automation-2", speed = 0.75 } },
+  base_speed = 0.5,
+  -- Goals and the technologies they aim for.
+  goals = {
+    defense = {
+      techs = { "military-2", "gun-turret", "stone-wall" },
+      ammo = { "piercing-rounds-magazine", "firearm-magazine" },
+      upkeep = 10,
+    },
+    rocket = {
+      tech = "rocket-silo",
+      parts = { ["low-density-structure"] = 10, ["processing-unit"] = 10, ["rocket-fuel"] = 10 },
+      launches = 3,
+    },
+    expand = {
+      techs = {
+        "planet-discovery-vulcanus",
+        "planet-discovery-fulgora",
+        "planet-discovery-gleba",
+        "planet-discovery-aquilo",
+      },
+    },
+  },
+  -- What a branch on each planet makes.
+  planet_products = {
+    vulcanus = { "tungsten-plate", "tungsten-carbide", "calcite" },
+    fulgora = { "holmium-plate", "superconductor" },
+    gleba = { "bioflux", "carbon-fiber", "nutrients" },
+    aquilo = { "lithium-plate", "ice-platform" },
+  },
+  -- Technologies the news announces when an NPC factory researches them.
+  milestones = {
+    automation = true,
+    logistics = true,
+    ["oil-processing"] = true,
+    ["advanced-circuit"] = true,
+    ["electric-energy-distribution-1"] = true,
+    ["rocket-silo"] = true,
+    ["planet-discovery-vulcanus"] = true,
+    ["planet-discovery-fulgora"] = true,
+    ["planet-discovery-gleba"] = true,
+    ["planet-discovery-aquilo"] = true,
+  },
+  -- The anonymous background population on each planet: small factories that buy a basket of goods
+  -- and sell plates and raw materials, by the stage (research count) of the median named factory. Each
+  -- member trades one unit of each basket item a minute, buying only up to buy_limit times normal and
+  -- selling only above sell_floor times normal.
+  population = {
+    start = 20,
+    min = 5,
+    max = 200,
+    growth = 0.002,
+    buy_limit = 1.3,
+    sell_floor = 0.8,
+    baskets = {
+      {
+        stage = 0,
+        buys = {
+          "iron-gear-wheel",
+          "transport-belt",
+          "inserter",
+          "stone-furnace",
+          "burner-mining-drill",
+          "electronic-circuit",
+          "firearm-magazine",
+        },
+        sells = {
+          "iron-plate",
+          "copper-plate",
+          "stone-brick",
+          "coal",
+          "stone",
+          "wood",
+          "iron-ore",
+          "copper-ore",
+        },
+      },
+      {
+        stage = 15,
+        buys = {
+          "assembling-machine-1",
+          "electric-mining-drill",
+          "steel-plate",
+          "small-electric-pole",
+          "automation-science-pack",
+          "logistic-science-pack",
+          "pipe",
+        },
+        sells = {
+          "steel-plate",
+          "copper-cable",
+          "iron-gear-wheel",
+          "iron-plate",
+          "copper-plate",
+          "coal",
+        },
+      },
+      {
+        stage = 35,
+        buys = {
+          "advanced-circuit",
+          "engine-unit",
+          "assembling-machine-2",
+          "solar-panel",
+          "battery",
+          "plastic-bar",
+          "chemical-science-pack",
+          "piercing-rounds-magazine",
+        },
+        sells = {
+          "plastic-bar",
+          "sulfur",
+          "steel-plate",
+          "electronic-circuit",
+          "iron-plate",
+          "copper-plate",
+        },
+      },
+    },
+  },
+  names = {
+    first = {
+      "Iron",
+      "Copper",
+      "Steel",
+      "Granite",
+      "Northern",
+      "Red Ridge",
+      "Bluewater",
+      "Ember",
+      "Delta",
+      "Summit",
+      "Atlas",
+      "Vector",
+      "Keystone",
+      "Harbor",
+      "Cinder",
+      "Meridian",
+    },
+    second = {
+      "Works",
+      "Industries",
+      "Foundry",
+      "Manufacturing",
+      "Holdings",
+      "Fabrication",
+      "Mills",
+      "Assembly",
+      "Dynamics",
+      "Company",
+    },
+  },
+}
+
 -- Supply-chain ripples never move an equilibrium more than this factor either way.
 overrides.ripple_limit = 2
 

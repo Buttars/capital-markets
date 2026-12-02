@@ -110,4 +110,7 @@ data:extend({
   setting("double-setting", "cm-auction-minutes", "zo", 20, 0),
   setting("double-setting", "cm-auction-length", "zp", 5, 0.5),
   setting("int-setting", "cm-auction-budget", "zq", 20000, 1),
+  setting("int-setting", "cm-npc-factories", "zr", 8, 0, 30),
+  setting("int-setting", "cm-npc-population", "zs", 100, 0, 1000),
+  setting("double-setting", "cm-npc-pace", "zt", 1, 0.1, 60),
 })

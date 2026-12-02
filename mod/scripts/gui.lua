@@ -14,6 +14,8 @@ local licenses = require("scripts.licenses")
 local loan = require("scripts.loan")
 local exports = require("scripts.exports")
 local finance = require("scripts.finance")
+local npc = require("scripts.npc.init")
+local npc_factory = require("scripts.npc.factory")
 local houses = require("scripts.houses")
 local markets = require("scripts.markets")
 local market = require("scripts.market")
@@ -58,6 +60,10 @@ local function forward_input(tab, market_id)
     tonumber(form.quantity.text) or 0,
     FORWARD_TERMS[form.term.selected_index] or 10
 end
+
+-- The Rivals tab's leaderboard columns.
+local RIVAL_COLUMNS =
+  { "name", "planets", "stage", "researching", "making", "goal", "worth", "trend" }
 
 -- The Catalog tab's subtabs, in order. Each is also the name of its content element.
 local CATALOG_SECTIONS = { "bundles", "lines", "knowledge", "recipes", "upgrades" }
@@ -842,6 +848,9 @@ local function refresh_contracts_tab(tab, w, wallet_id)
       if house then
         where = { "", where, " · ", { "cm.house-" .. house.personality } }
       end
+      if contract.npc_name then
+        where = { "", where, " · ", contract.npc_name }
+      end
       local row = contract_row(tab.open, {
         "cm.contract-offer",
         { "", { "cm.contract-" .. contract.kind }, " (", where, ")" },
@@ -930,6 +939,131 @@ local function refresh_contracts_tab(tab, w, wallet_id)
         minutes,
       }
     or { "cm.forward-hint" }
+end
+
+---@param tab LuaGuiElement
+local function build_rivals_tab(tab)
+  tab.tags = { selected = 0 }
+  local hint = tab.add({ type = "label", caption = { "cm.rivals-hint" } })
+  hint.style.single_line = false
+  hint.style.maximal_width = 620
+  tab.add({ type = "label", name = "rank", style = "caption_label" })
+  local board = tab.add({ type = "table", name = "board", column_count = #RIVAL_COLUMNS })
+  board.style.horizontal_spacing = 12
+  board.style.vertical_spacing = 4
+  tab.add({ type = "line" })
+  local detail = tab.add({ type = "label", name = "detail" })
+  detail.style.single_line = false
+  detail.style.maximal_width = 620
+end
+
+-- The ledger's biggest lines, by value, as rich text.
+---@param book table<string, number>
+---@param market_id string
+---@return LocalisedString
+local function ledger_lines(book, market_id)
+  ---@type { item: string, count: number, value: number }[]
+  local rows = {}
+  for item, count in pairs(book) do
+    local price = markets.price(markets.key(item, nil, market_id)) or 0
+    table.insert(rows, { item = item, count = count, value = count * price })
+  end
+  table.sort(rows, function(a, b)
+    if a.value ~= b.value then
+      return a.value > b.value
+    end
+    return a.item < b.item
+  end)
+  local text = { "" }
+  for i = 1, math.min(6, #rows) do
+    local row = rows[i] --[[@as { item: string, count: number, value: number }]]
+    table.insert(text, { "", "  [item=" .. row.item .. "] ", math.floor(row.count), "\n" })
+  end
+  if #rows == 0 then
+    table.insert(text, { "cm.rivals-none" })
+  end
+  return text
+end
+
+--- tab LuaGuiElement
+local function refresh_rivals_tab(tab, w)
+  local board = tab.board
+  board.clear()
+  for _, column in ipairs(RIVAL_COLUMNS) do
+    board.add({ type = "label", caption = { "cm.rivals-" .. column }, style = "caption_label" })
+  end
+  local list = npc.factories()
+  table.sort(list, function(a, b)
+    if a.worth ~= b.worth then
+      return a.worth > b.worth
+    end
+    return a.id < b.id
+  end)
+  local rank = 1
+  for _, f in ipairs(list) do
+    if f.worth > w.balance then
+      rank = rank + 1
+    end
+    local planets, products = {}, {}
+    local seen = {}
+    for _, site in ipairs(f.sites) do
+      if not seen[site.market_id] then
+        seen[site.market_id] = true
+        table.insert(planets, places.label(site.market_id))
+        table.insert(planets, " ")
+      end
+      table.insert(products, "[item=" .. site.product .. "]×" .. site.lines .. " ")
+    end
+    board.add({
+      type = "button",
+      caption = f.name,
+      style = "list_box_item",
+      tags = { cm_action = "rival-select", id = f.id },
+    })
+    board.add({ type = "label", caption = { "", table.unpack(planets) } })
+    board.add({ type = "label", caption = tostring(npc_factory.stage(f)) })
+    local current = f.research
+    local researching = current and prototypes.technology[current.tech]
+    board.add({
+      type = "label",
+      caption = (current and researching)
+          and { "", "[technology=" .. current.tech .. "] ", researching.localised_name }
+        or "–",
+    })
+    board.add({ type = "label", caption = table.concat(products) })
+    board.add({ type = "label", caption = { "cm.npc-goal-" .. f.goal } })
+    board.add({ type = "label", caption = credits.text(math.floor(f.worth)) })
+    local change = f.worth - (f.worth_before or f.worth)
+    local trend = board.add({
+      type = "label",
+      caption = change == 0 and "–"
+        or ((change > 0 and "▲ " or "▼ ") .. credits.format(math.abs(math.floor(change)))),
+    })
+    trend.style.font_color = change > 0 and { 0.45, 1, 0.45 }
+      or change < 0 and { 1, 0.45, 0.45 }
+      or gui_util.GREY
+  end
+  tab.rank.caption = { "cm.rivals-rank", rank, #list + 1, credits.text(math.floor(w.balance)) }
+  local selected = npc.get(tab.tags.selected --[[@as integer]])
+  tab.detail.caption = selected
+      and {
+        "cm.rivals-detail",
+        selected.name,
+        ledger_lines(selected.ledger.bought, selected.home),
+        ledger_lines(selected.ledger.sold, selected.home),
+      }
+    or { "cm.rivals-pick" }
+end
+
+-- Shows one rival's purchases and sales on the Rivals tab.
+---@param player LuaPlayer
+---@param id integer
+function gui.select_rival(player, id)
+  local frame = player.gui.screen[WINDOW]
+  if frame then
+    frame.inner.pane.rivals.tags = { selected = id }
+    gui.refresh_player(player)
+  end
 end
 
 ---@param tab LuaGuiElement
@@ -1404,6 +1538,7 @@ local function build_window(player, w)
   build_contracts_tab(add_tab(tabs, "contracts", { "cm.contracts" }, true))
   build_bank_tab(add_tab(tabs, "bank", { "cm.bank" }, true), w)
   build_invest_tab(add_tab(tabs, "invest", { "cm.invest" }, true))
+  build_rivals_tab(add_tab(tabs, "rivals", { "cm.rivals" }, true))
   tabs.selected_tab_index = TABS.catalog
 
   local view = storage.cm.views and storage.cm.views[player.index]
@@ -1545,6 +1680,7 @@ local function refresh_window(player, frame, w, wallet_id)
   refresh_contracts_tab(tabs.contracts, w, wallet_id)
   refresh_bank_tab(tabs.bank, w, wallet_id)
   refresh_invest_tab(tabs.invest, w, wallet_id)
+  refresh_rivals_tab(tabs.rivals, w)
 end
 
 ---@param player LuaPlayer

@@ -5,7 +5,7 @@ local gui_util = {}
 
 -- Bump when any panel or window layout changes. They persist in saves, and a control-only change
 -- doesn't trigger on_configuration_changed to rebuild them.
-gui_util.LAYOUT = 26
+gui_util.LAYOUT = 36
 
 gui_util.REMOTE = "cm-remote-terminal"
 gui_util.ICON_SIZE = 24

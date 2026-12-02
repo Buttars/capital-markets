@@ -21,6 +21,9 @@ local terminals = require("scripts.terminals")
 local terminal_circuits = require("scripts.terminal_circuits")
 local houses = require("scripts.houses")
 local imports = require("scripts.imports")
+local npc = require("scripts.npc.init")
+local npc_data = require("scripts.npc.data")
+local npc_factory = require("scripts.npc.factory")
 local orders = require("scripts.orders")
 local exports = require("scripts.exports")
 local finance = require("scripts.finance")
@@ -404,6 +407,8 @@ script.on_event(defines.events.on_gui_click, function(event)
     elseif house then
       houses.sell_shares(w, wallet.id(force), house, 10)
     end
+  elseif action == "rival-select" then
+    gui.select_rival(player, tags.id --[[@as integer]])
   elseif action == "write-forward" then
     local market_id, side, key, quantity, minutes = gui.forward_form(player)
     ---@type cm.Contract?, LocalisedString?
@@ -666,6 +671,7 @@ script.on_nth_tick(60, function()
   contracts.tick(places.list())
   auctions.tick(markets.tracked)
   houses.tick()
+  npc.tick()
   terminals.prune()
   hud.sample()
   gui.refresh_all()
@@ -1203,6 +1209,128 @@ remote.add_interface("cm_debug", {
     local contract = house and houses.debug_contract(house)
     return contract and contract.id
   end,
+  npc_spawn = function()
+    return npc.spawn_now().id
+  end,
+  ---@param id integer
+  npc_info = function(id)
+    local f = npc.get(id)
+    if not f then
+      return nil
+    end
+    ---@type number, number, table[]
+    local sold, bought, sites = 0, 0, {}
+    for _, count in pairs(f.ledger.sold) do
+      sold = sold + count
+    end
+    for _, count in pairs(f.ledger.bought) do
+      bought = bought + count
+    end
+    for _, site in ipairs(f.sites) do
+      table.insert(
+        sites,
+        { market_id = site.market_id, product = site.product, lines = site.lines }
+      )
+    end
+    local shortages = 0
+    for _ in pairs(f.shortages) do
+      shortages = shortages + 1
+    end
+    return {
+      name = f.name,
+      cash = f.cash,
+      shortages = shortages,
+      goal = f.goal,
+      research = f.research and f.research.tech,
+      sold = sold,
+      bought = bought,
+      sites = sites,
+    }
+  end,
+  -- Sets a factory's cash, goal, research target or days broke, or marks a technology researched.
+  ---@param id integer
+  ---@param field "cash"|"goal"|"research"|"broke"|"researched"
+  ---@param value any
+  npc_set = function(id, field, value)
+    local f = npc.get(id)
+    if not f then
+      return
+    end
+    if field == "research" then
+      f.research = { tech = value, done = 0 }
+    elseif field == "researched" then
+      f.researched[value] = true
+      for _, recipe in ipairs(npc_data.techs()[value].unlocks) do
+        f.recipes[recipe] = true
+      end
+    else
+      f[field] = value
+    end
+  end,
+  ---@param id integer
+  npc_act = function(id)
+    return npc.act_now(id)
+  end,
+  -- NPC units bought and sold of a key this minute.
+  ---@param key string
+  npc_flow = function(key)
+    local entry = markets.track(key)
+    local flow = entry and entry.flow
+    return { bought = flow and flow.bought or 0, sold = flow and flow.sold or 0 }
+  end,
+  -- Posts a contract for the biggest NPC shortage on a market; returns the factory's name.
+  ---@param market_id string
+  npc_contract = function(market_id)
+    local need = npc.shortages(market_id)[1]
+    local contract = need and contracts.post_now(market_id, nil, need)
+    return contract and contract.npc_name
+  end,
+  -- The NPC economy at a glance, for soak runs.
+  npc_summary = function()
+    local list = {}
+    for _, f in ipairs(npc.factories()) do
+      local products = {}
+      for _, site in ipairs(f.sites) do
+        table.insert(products, site.product .. "x" .. site.lines .. "@" .. site.market_id)
+      end
+      table.insert(list, {
+        name = f.name,
+        stage = npc_factory.stage(f),
+        worth = math.floor(f.worth),
+        cash = math.floor(f.cash),
+        goal = f.goal,
+        research = f.research and f.research.tech or "-",
+        products = table.concat(products, ","),
+        launches = f.launches,
+      })
+    end
+    ---@type number, integer, integer
+    local sum, count, wild = 0, 0, 0
+    for _, key in pairs(markets.tracked()) do
+      local normal = markets.normal_value(key)
+      local price = markets.price(key)
+      if normal and price and normal > 0 then
+        local ratio = price / normal
+        sum, count = sum + ratio, count + 1
+        if ratio < 0.5 or ratio > 2 then
+          wild = wild + 1
+        end
+      end
+    end
+    local population = {}
+    for id, pop in pairs(storage.cm.npc and storage.cm.npc.population or {}) do
+      population[id] = math.floor(pop.count)
+    end
+    return {
+      factories = list,
+      median = npc.median_stage(),
+      tracked = count,
+      index = count > 0 and sum / count or 1,
+      wild = wild,
+      population = population,
+    }
+  end,
+  -- Tracks a market key and sets its live price.
   ---@param key string
   ---@param price number
   set_price = function(key, price)

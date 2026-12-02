@@ -375,5 +375,57 @@ end)
 -- Trading houses: the hoarder buys a crashed item, the industrialist manufactures something, a team
 -- that buys most of a house's shares collects its dividend and gets first pick of its contracts.
 local INVESTOR = "house-test"
+local RIVAL = "house-rival"
 local HOARDER, INDUSTRIALIST = 2, 3
 
+script.on_nth_tick(1220, function(event)
+  if event.tick ~= 1220 then
+    return
+  end
+  game.create_force(INVESTOR)
+  game.create_force(RIVAL)
+  remote.call("cm_debug", "set_balance", INVESTOR, 100000000)
+  remote.call("cm_debug", "set_balance", RIVAL, 100000000)
+  local crashed = "global::copper-cable"
+  local normal = entry(crashed).normal or 0
+  remote.call("cm_debug", "set_price", crashed, normal * 0.3)
+  remote.call("cm_debug", "house_act", HOARDER)
+  remote.call("cm_debug", "house_act", INDUSTRIALIST)
+  local hoarder = remote.call("cm_debug", "house_info", HOARDER) or {}
+  local industrialist = remote.call("cm_debug", "house_info", INDUSTRIALIST) or {}
+  local held = 0
+  for _, count in pairs(hoarder.holdings or {}) do
+    held = held + count
+  end
+
+  if not remote.call("cm_debug", "buy_house_shares", INVESTOR, INDUSTRIALIST, 600) then
+    return fail("could not buy house shares")
+  end
+  local before = remote.call("cm_debug", "balance", INVESTOR) or 0
+  remote.call("cm_debug", "house_dividend", INDUSTRIALIST, 1000000)
+  local dividend = (remote.call("cm_debug", "balance", INVESTOR) or 0) - before
+  local contract = remote.call("cm_debug", "house_contract", INDUSTRIALIST)
+  local rival_took = contract and remote.call("cm_debug", "take_contract", RIVAL, contract)
+  local owner_took = contract and remote.call("cm_debug", "take_contract", INVESTOR, contract)
+  log(
+    ("CM-TEST houses: hoarder holds %d units, industrialist made %s, dividend on 600 shares %d, rival took %s, owner took %s"):format(
+      held,
+      tostring(industrialist.last_product),
+      dividend,
+      tostring(rival_took),
+      tostring(owner_took)
+    )
+  )
+  if held <= 0 then
+    fail("the hoarder should buy a crashed item")
+  end
+  if not industrialist.last_product then
+    fail("the industrialist should manufacture something")
+  end
+  if dividend <= 0 then
+    fail("a house's profit should pay its shareholders a dividend")
+  end
+  if rival_took or not owner_took then
+    fail("a house's majority owner should get first pick of its contracts")
+  end
+end)
